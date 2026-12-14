@@ -212,3 +212,32 @@ test('selection is read once, and background polls do not pile up', () => {
   assert.match(main, /if\(applyInFlight\) return;[\s\S]{0,800}applyInFlight = false;/);
   assert.match(hostFunction('_srh_findAllLightboxData'), /_srh_getLightboxTag\(it, nm\)/);
 });
+
+test('Dimensions never scans every page item for the selection, and skips no-op restores', () => {
+  const ctx = loadHost(['_srh_selectionArray', '_dim_captureSelection', '_dim_selectionMatches', '_dim_restoreSelection'], {Array});
+  vm.runInContext('var _dim_lastSelectionCount = 0;', ctx);
+  const a = {name: 'a'}, b = {name: 'b'};
+  let assigned = 0;
+  let current = [];
+  const doc = {
+    get pageItems() {throw new Error('pageItems must not be scanned');},
+    get selection() {return current.slice();},
+    set selection(v) {assigned++; current = v ? Array.from(v) : [];}
+  };
+  ctx.app = {activeDocument: doc};
+  assert.equal(ctx._dim_captureSelection().length, 0, 'empty selection reads no page items');
+  current = [a, b];
+  const cap = ctx._dim_captureSelection();
+  assert.equal(cap.length, 2);
+  assert.equal(vm.runInContext('_dim_lastSelectionCount', ctx), 2);
+  ctx._dim_restoreSelection(cap);
+  assert.equal(assigned, 0, 'unchanged selection is not reassigned');
+  current = [b];
+  ctx._dim_restoreSelection(cap);
+  assert.equal(assigned, 1, 'changed selection is restored');
+  assert.deepEqual(current, [a, b]);
+  current = {typename: 'TextRange', length: 5};
+  assert.equal(ctx._dim_captureSelection().length, 0, 'a text selection is not objects');
+  assert.doesNotMatch(host, /selectionCount: _dim_captureSelection\(\)/, 'measures reuse the captured count');
+  assert.match(host, /this\.atlas_dimensions_hasSelection = function\(\) \{[\s\S]{0,200}sel instanceof Array && sel\.length/);
+});

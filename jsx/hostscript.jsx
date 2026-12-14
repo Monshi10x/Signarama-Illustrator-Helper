@@ -9838,13 +9838,14 @@ function _dim_createAnchoredText(text, anchor, x, y, opts, layer) {
     } catch(e) {throw e;}
   }
 
-    _dim_stage('setTextSize', context, function() {txt.textRange.characterAttributes.size = textSize;});
+    // Read the character attributes once; each textRange access is a host call.
+    var ca = _dim_stage('readTextAttributes', context, function() {return txt.textRange.characterAttributes;});
+    _dim_stage('setTextSize', context, function() {ca.size = textSize;});
 
   if(opts.textColor) {
     try {
       var fillCol = _dim_hexToRGB(opts.textColor);
       if(fillCol) {
-        var ca = txt.textRange.characterAttributes;
         ca.fillColor = fillCol;
         try {ca.fillOverPrint = false;} catch(_eOP) { }
         try {ca.strokeWeight = 0;} catch(_eSW) { }
@@ -9944,32 +9945,38 @@ function _dim_ensureLayer(name) {
   }
   return lyr;
 }
+// Size of the selection the last _dim_captureSelection read, for error details.
+var _dim_lastSelectionCount = 0;
+// doc.selection is the whole selection. An empty one used to fall back to
+// reading .selected on every page item, which took ~800 ms per call on a
+// 3000-object document and ran once per measure on artboard runs.
 function _dim_captureSelection() {
   var out = [];
   try {
     var sel = app.activeDocument.selection;
-    if(sel && sel.length) {
-      for(var i = 0; i < sel.length; i++) out.push(sel[i]);
-    }
-  } catch(_) { }
-  if(!out.length) {
-    try {
-      var items = app.activeDocument.pageItems;
-      if(items && items.length) {
-        for(var j = 0; j < items.length; j++) {
-          var it = items[j];
-          if(!it) continue;
-          try {
-            if(it.selected) out.push(it);
-          } catch(_eSel) { }
-        }
-      }
-    } catch(_) { }
-  }
+    // While editing text the selection is a TextRange, not objects.
+    if(sel instanceof Array) out = _srh_selectionArray(app.activeDocument);
+  } catch(_) {out = [];}
+  _dim_lastSelectionCount = out.length;
   return out;
 }
+function _dim_selectionMatches(list) {
+  var want = list || [];
+  var cur;
+  try {cur = app.activeDocument.selection;} catch(_eCur) {return false;}
+  if(!(cur instanceof Array) || cur.length !== want.length) return false;
+  for(var i = 0; i < want.length; i++) {
+    if(cur[i] !== want[i]) return false;
+  }
+  return true;
+}
+// Assigning doc.selection costs ~33 ms per item on a large document, and the
+// drawing never changes the selection, so only assign when it did change.
 function _dim_restoreSelection(list) {
-  try {app.activeDocument.selection = list || [];} catch(_) { }
+  try {
+    if(_dim_selectionMatches(list)) return;
+    app.activeDocument.selection = list || [];
+  } catch(_) { }
 }
 function _dim_getBoundsArray(item, includeStroke) {
   var b = null;
@@ -10105,7 +10112,7 @@ function _dim_drawHorizontalDim(lyr, left, right, yLine, ticLenPt, textPt, strok
   var tx = (left + right) * 0.5;
 
   var txt = null;
-  var textContext = {side: side, scaleFactor: scaleFactor, strokeWidth: strokePt, labelGap: textOffsetPt, selectionCount: _dim_captureSelection().length};
+  var textContext = {side: side, scaleFactor: scaleFactor, strokeWidth: strokePt, labelGap: textOffsetPt, selectionCount: _dim_lastSelectionCount};
   if(side === 'TOP') txt = _dim_createAnchoredText(_dim_fmtMmScaled(right - left, decimals, scaleFactor), "BM", tx, yLine + textOffsetPt, {size: textPt, textColor: textColor, context: textContext}, g);
   else if(side === "BOTTOM") txt = _dim_createAnchoredText(_dim_fmtMmScaled(right - left, decimals, scaleFactor), "TM", tx, yLine - textOffsetPt, {size: textPt, textColor: textColor, context: textContext}, g);
   if(txt) {
@@ -10134,7 +10141,7 @@ function _dim_drawVerticalDim(lyr, top, bottom, xLine, ticLenPt, textPt, strokeP
 
   var ty = (top + bottom) * 0.5;
   var txt = null;
-  var textContext = {side: side, scaleFactor: scaleFactor, strokeWidth: strokePt, labelGap: textOffsetPt, selectionCount: _dim_captureSelection().length};
+  var textContext = {side: side, scaleFactor: scaleFactor, strokeWidth: strokePt, labelGap: textOffsetPt, selectionCount: _dim_lastSelectionCount};
   if(side === 'LEFT') txt = _dim_createAnchoredText(_dim_fmtMmScaled(top - bottom, decimals, scaleFactor), "R", xLine - textOffsetPt, ty, {size: textPt, rotation: 90, textColor: textColor, context: textContext}, g);
   else if(side === "RIGHT") txt = _dim_createAnchoredText(_dim_fmtMmScaled(top - bottom, decimals, scaleFactor), "L", xLine + textOffsetPt, ty, {size: textPt, rotation: -90, textColor: textColor, context: textContext}, g);
   if(txt) {
@@ -11062,8 +11069,8 @@ this.atlas_dimensions_runBetween = function(json) {
 this.atlas_dimensions_hasSelection = function() {
   try {
     if(!app.documents.length) return '0';
-    var sel = _dim_captureSelection();
-    return (sel && sel.length) ? '1' : '0';
+    var sel = app.activeDocument.selection;
+    return (sel instanceof Array && sel.length) ? '1' : '0';
   } catch(_eSelCheck) {
     return '0';
   }
