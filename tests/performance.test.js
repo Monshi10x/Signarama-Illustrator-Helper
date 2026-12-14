@@ -170,3 +170,45 @@ test('letter offsets work on a fill-only copy so stroke-only letters still offse
   assert.match(fillOnly, /item\.filled = true/);
   assert.match(fillOnly, /item\.stroked = false/);
 });
+
+test('Colours Apply sends every change in one call and swaps colours correctly', () => {
+  const ctx = loadHost(['_srh_colorToCmyk', '_srh_colorToRgb', '_srh_colorKey', '_srh_rgbKey', '_srh_rgbToHex', '_srh_colourRawKey',
+    '_srh_colourScanLayerUsable', '_srh_rgbClose', '_srh_buildColourChange', 'signarama_helper_replaceColors'], {
+    _srh_round: (v, d) => Number(Number(v).toFixed(d)),
+    CMYKColor: class {constructor() {this.typename = 'CMYKColor';}},
+    RGBColor: class {constructor() {this.typename = 'RGBColor';}},
+    ColorSpace: {CMYK: 'CMYK', RGB: 'RGB', GRAY: 'GRAY'},
+    ColorConvertPurpose: {defaultpurpose: 'default'},
+    isNaN
+  });
+  const layer = {typename: 'Layer', locked: false, visible: true, parent: {typename: 'Document'}};
+  const cmyk = (c, m, y, k) => ({typename: 'CMYKColor', cyan: c, magenta: m, yellow: y, black: k});
+  const red = () => cmyk(0, 100, 100, 0), blue = () => cmyk(100, 100, 0, 0);
+  const pathItems = [];
+  for(let i = 0; i < 6; i++) pathItems.push({typename: 'PathItem', filled: true, stroked: false, fillColor: i % 2 ? red() : blue(), layer, locked: false, hidden: false});
+  ctx.app = {documents: {length: 1}, activeDocument: {pathItems, textFrames: []}, convertSampleColor: () => [0, 0, 0]};
+  const res = ctx.signarama_helper_replaceColors(JSON.stringify({changes: [
+    {fromKey: '0,100,100,0', fromType: 'fill', fromMode: 'CMYK', toCmyk: {c: 100, m: 100, y: 0, k: 0}},
+    {fromKey: '100,100,0,0', fromType: 'fill', fromMode: 'CMYK', toCmyk: {c: 0, m: 100, y: 100, k: 0}}
+  ]}));
+  assert.deepEqual(JSON.parse(res), {updated: 6, counts: [3, 3]});
+  assert.deepEqual(pathItems.map(p => p.fillColor.cyan), [0, 100, 0, 100, 0, 100], 'red and blue swapped, not merged');
+  assert.match(main, /signarama_helper_replaceColors\("' \+ payload \+ '"\)/);
+  assert.equal((main.match(/signarama_helper_replaceColor\(/g) || []).length, 0, 'panel no longer replaces one colour per call');
+  assert.match(main, /const result = parseHostResult\(res\);/);
+});
+
+test('bleed and nesting use the real Outline Stroke command', () => {
+  assert.doesNotMatch(host, /executeMenuCommand\('Outline Stroke'\)/);
+  assert.match(hostFunction('_srh_outlineStrokeSelection'), /executeMenuCommand\('OffsetPath v22'\)/);
+});
+
+test('selection is read once, and background polls do not pile up', () => {
+  assert.doesNotMatch(host, /for\(var \w+ = 0; \w+ < doc\.selection\.length;/);
+  assert.match(hostFunction('_srh_selectionArray'), /sel = doc \? doc\.selection : null/);
+  assert.doesNotMatch(hostFunction('_srh_conceptDistortPath'), /pathItem\.pathPoints\[i\]/);
+  assert.match(main, /if\(!force && isHostBusy\(\)\) return;/);
+  assert.match(main, /if\(captureInFlight\) return;[\s\S]{0,300}captureInFlight = false;/);
+  assert.match(main, /if\(applyInFlight\) return;[\s\S]{0,800}applyInFlight = false;/);
+  assert.match(hostFunction('_srh_findAllLightboxData'), /_srh_getLightboxTag\(it, nm\)/);
+});

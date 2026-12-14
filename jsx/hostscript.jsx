@@ -399,8 +399,7 @@ function signarama_helper_debugSetSelectedGradientStops1090() {
     try {item.strokeColor = rebuilt.color; return 1;} catch(_eSg31) {return 0;}
   }
 
-  var stack = [];
-  for(var s = 0; s < doc.selection.length; s++) stack.push(doc.selection[s]);
+  var stack = _srh_selectionArray(doc);
   var seen = [];
   var touchedItems = 0;
   var changedGradients = 0;
@@ -588,6 +587,37 @@ function signarama_helper_getArtboardScaleState() {
 function _srh_round(n, d) {
   var p = Math.pow(10, d || 2);
   return Math.round(n * p) / p;
+}
+
+// Object > Path > Outline Stroke on the current selection. Its menu command is
+// "OffsetPath v22"; the name "Outline Stroke" is not a command and only threw,
+// so the bleed and nesting tools never outlined strokes. Falls back to the
+// live effect plus Expand Appearance. Returns the command used, or "".
+// The current selection as a plain array, read from Illustrator once. Each
+// doc.selection access builds a fresh array of the whole selection, so a loop
+// that reads doc.selection.length and doc.selection[i] every step slows down
+// with the square of the selection size.
+function _srh_selectionArray(doc) {
+  var out = [];
+  var sel = null;
+  try {sel = doc ? doc.selection : null;} catch(_eSelArr0) {sel = null;}
+  if(!sel) return out;
+  var n = 0;
+  try {n = sel.length || 0;} catch(_eSelArr1) {n = 0;}
+  for(var i = 0; i < n; i++) {
+    try {if(sel[i]) out.push(sel[i]);} catch(_eSelArr2) { }
+  }
+  return out;
+}
+
+function _srh_outlineStrokeSelection() {
+  try {app.executeMenuCommand('OffsetPath v22'); return 'OffsetPath v22';} catch(_eOsV22) { }
+  try {
+    app.executeMenuCommand('Live Outline Stroke');
+    try {app.executeMenuCommand('expandStyle');} catch(_eOsLiveExp) { }
+    return 'Live Outline Stroke';
+  } catch(_eOsLive) { }
+  return '';
 }
 
 function _srh_colorToCmyk(color) {
@@ -1142,6 +1172,149 @@ function signarama_helper_replaceColor(jsonStr) {
   });
 
   return "Updated " + updated + " items.";
+}
+
+// Applies several colour changes in one pass over the document. Each change
+// matches objects by their colour before this call (so swapping two colours
+// works), using the same rules as signarama_helper_replaceColor. Returns JSON
+// {updated, counts:[per change]}.
+function signarama_helper_replaceColors(jsonStr) {
+  if(!app.documents.length) return JSON.stringify({error: "No document."});
+  var doc = app.activeDocument;
+  var args = {};
+  try {args = JSON.parse(String(jsonStr));} catch(_eRcArgs) {args = {};}
+  var raw = (args && args.changes) || [];
+  var changes = [];
+  for(var c = 0; c < raw.length; c++) {
+    var ch = _srh_buildColourChange(raw[c]);
+    if(ch) changes.push(ch);
+    else changes.push(null);
+  }
+  var needRgb = false, needCmyk = false;
+  for(var q = 0; q < changes.length; q++) {
+    if(!changes[q]) continue;
+    if(changes[q].fromMode === "RGB") needRgb = true; else needCmyk = true;
+  }
+  var counts = [];
+  for(var z = 0; z < changes.length; z++) counts.push(0);
+  var cache = {};
+  var layerState = {layerCache: []};
+
+  // Returns the index of the first change that matches this colour, or -1.
+  function matchIndex(color, typeKey) {
+    if(!color) return -1;
+    var tn = '';
+    try {tn = color.typename;} catch(_eRcTn) {return -1;}
+    if(tn === "NoColor" || tn === "GradientColor" || tn === "PatternColor") return -1;
+    var rawKey = null;
+    try {rawKey = _srh_colourRawKey(color);} catch(_eRcRaw) {rawKey = null;}
+    var info = (rawKey !== null && cache.hasOwnProperty(rawKey)) ? cache[rawKey] : null;
+    if(!info) {
+      var rgb = needRgb ? _srh_colorToRgb(color) : null;
+      info = {cmykKey: needCmyk ? _srh_colorKey(_srh_colorToCmyk(color)) : null, rgbKey: rgb ? _srh_rgbKey(rgb) : null, rgbHex: rgb ? _srh_rgbToHex(rgb) : "", rgb: rgb};
+      if(rawKey !== null) cache[rawKey] = info;
+    }
+    for(var i = 0; i < changes.length; i++) {
+      var chg = changes[i];
+      if(!chg) continue;
+      if(chg.fromType && chg.fromType !== typeKey) continue;
+      if(chg.fromMode === "RGB") {
+        if(info.rgbKey === chg.fromKey || (chg.fromHex && info.rgbHex === chg.fromHex) || (chg.fromRgb && _srh_rgbClose(info.rgb, chg.fromRgb, 0.5))) return i;
+      } else if(info.cmykKey === chg.fromKey) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  var paths = doc.pathItems, texts = doc.textFrames;
+  var pathCount = 0, textCount = 0;
+  try {pathCount = paths.length;} catch(_eRcP) {pathCount = 0;}
+  try {textCount = texts.length;} catch(_eRcT) {textCount = 0;}
+  for(var p = 0; p < pathCount; p++) {
+    var it = null;
+    try {it = paths[p];} catch(_eRcItem) {it = null;}
+    if(!it) continue;
+    try {if(it.locked || it.hidden) continue;} catch(_eRcVis) { }
+    if(!_srh_colourScanLayerUsable(layerState, it)) continue;
+    try {
+      if(it.filled) {
+        var fi = matchIndex(it.fillColor, "fill");
+        if(fi >= 0) {it.fillColor = changes[fi].newColor; counts[fi]++;}
+      }
+    } catch(_eRcFill) { }
+    try {
+      if(it.stroked) {
+        var si = matchIndex(it.strokeColor, "stroke");
+        if(si >= 0) {it.strokeColor = changes[si].newColor; counts[si]++;}
+      }
+    } catch(_eRcStroke) { }
+  }
+  for(var t = 0; t < textCount; t++) {
+    var tf = null;
+    try {tf = texts[t];} catch(_eRcTf) {tf = null;}
+    if(!tf) continue;
+    try {if(tf.locked || tf.hidden) continue;} catch(_eRcTVis) { }
+    if(!_srh_colourScanLayerUsable(layerState, tf)) continue;
+    try {
+      var tr = tf.textRange.characterAttributes;
+      var tfi = matchIndex(tr.fillColor, "fill");
+      var tsi = matchIndex(tr.strokeColor, "stroke");
+      if(tfi >= 0) {tr.fillColor = changes[tfi].newColor; counts[tfi]++;}
+      if(tsi >= 0) {tr.strokeColor = changes[tsi].newColor; counts[tsi]++;}
+    } catch(_eRcText) { }
+  }
+  var total = 0;
+  for(var n = 0; n < counts.length; n++) total += counts[n];
+  return JSON.stringify({updated: total, counts: counts});
+}
+
+function _srh_rgbClose(a, b, tol) {
+  if(!a || !b) return false;
+  var t = (tol != null) ? tol : 0.5;
+  return Math.abs(a.r - b.r) <= t && Math.abs(a.g - b.g) <= t && Math.abs(a.b - b.b) <= t;
+}
+
+// Turns one requested change into {fromKey, fromType, fromMode, fromHex,
+// fromRgb, newColor}, matching signarama_helper_replaceColor's rules.
+function _srh_buildColourChange(args) {
+  if(!args) return null;
+  var fromKey = String(args.fromKey || "");
+  var fromMode = String(args.fromMode || "CMYK");
+  var toHex = args.toHex != null ? String(args.toHex) : null;
+  var toCmyk = args.toCmyk || null;
+  if(!fromKey || (!toHex && !toCmyk)) return null;
+  var change = {fromKey: fromKey, fromType: String(args.fromType || ""), fromMode: fromMode, fromHex: String(args.fromHex || ""), fromRgb: null, newColor: null};
+  function hexToRgbColor(hex) {
+    var h = hex.replace('#', '');
+    if(h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+    var col = new RGBColor();
+    col.red = parseInt(h.substring(0, 2), 16);
+    col.green = parseInt(h.substring(2, 4), 16);
+    col.blue = parseInt(h.substring(4, 6), 16);
+    return col;
+  }
+  if(fromMode === "RGB") {
+    var parts = fromKey.split(",");
+    if(parts.length === 3) {
+      var r = Number(parts[0]), g = Number(parts[1]), b = Number(parts[2]);
+      if(!isNaN(r) && !isNaN(g) && !isNaN(b)) change.fromRgb = {r: r, g: g, b: b};
+    }
+    if(toHex) {change.newColor = hexToRgbColor(toHex); return change;}
+  }
+  var cmyk = new CMYKColor();
+  if(toCmyk) {
+    cmyk.cyan = Number(toCmyk.c || 0);
+    cmyk.magenta = Number(toCmyk.m || 0);
+    cmyk.yellow = Number(toCmyk.y || 0);
+    cmyk.black = Number(toCmyk.k || 0);
+  } else {
+    var rgbCol = hexToRgbColor(toHex);
+    var arr = app.convertSampleColor(ColorSpace.RGB, [rgbCol.red, rgbCol.green, rgbCol.blue], ColorSpace.CMYK, ColorConvertPurpose.defaultpurpose);
+    cmyk.cyan = arr[0]; cmyk.magenta = arr[1]; cmyk.yellow = arr[2]; cmyk.black = arr[3];
+  }
+  change.newColor = cmyk;
+  return change;
 }
 
 function _srh_getLayerByName(doc, name) {
@@ -2039,12 +2212,8 @@ function signarama_helper_applyPathBleed(jsonStr) {
     _pathBleedDebug('outline-stroke | strategy=expand-stroked-targets | count=' + targets.length);
     if(!targets.length) return;
     _runOnSelection(targets, function() {
-      try {
-        app.executeMenuCommand('Outline Stroke');
-        _pathBleedDebug('outline-stroke | command=Outline Stroke | result=OK');
-      } catch(_eOsCmd1) {
-        _pathBleedDebug('outline-stroke | command=Outline Stroke | result=FAILED');
-      }
+      var outlineCommand = _srh_outlineStrokeSelection();
+      _pathBleedDebug('outline-stroke | command=' + (outlineCommand || 'none') + ' | result=' + (outlineCommand ? 'OK' : 'FAILED'));
       _expandSelection();
     });
   }
@@ -4558,7 +4727,7 @@ function signarama_helper_applyPathBleed(jsonStr) {
   }
 
   var preSel = [];
-  for(var ps = 0; ps < doc.selection.length; ps++) preSel.push(doc.selection[ps]);
+  preSel = _srh_selectionArray(doc);
   _logSelectionGradientKinds(preSel, 'pre-guard-selection');
   var freeformFallbackMode = _selectionHasFreeformLike(preSel);
   if(freeformFallbackMode) {
@@ -4578,7 +4747,7 @@ function signarama_helper_applyPathBleed(jsonStr) {
 
   // Snapshot selection because we'll move items to layers.
   var sel = [];
-  for(var s = 0; s < doc.selection.length; s++) {sel.push(doc.selection[s]);}
+  sel = _srh_selectionArray(doc);
   _pathBleedDebug('selection snapshot count=' + sel.length);
   for(var ss = 0; ss < sel.length; ss++) _pathBleedDebug('selection[' + ss + '] ' + _itemRef(sel[ss]));
 
@@ -5417,7 +5586,7 @@ function _srh_fixings_create_impl(json) {
   var opts = {};
   try {opts = (typeof json === 'string') ? JSON.parse(json) : (json || {});} catch(_eFxParse) {return 'Error: Invalid fixing options.';}
   var selection = [];
-  try {for(var si = 0; si < doc.selection.length; si++) selection.push(doc.selection[si]);} catch(_eFxSel) { }
+  selection = _srh_selectionArray(doc);
   if(!selection.length) return 'No selection. Select one or more objects.';
   var sf = _srh_getScaleFactor() || 1;
   var diameter = _srh_mm2ptDoc(Number(opts.diameterMm));
@@ -7544,12 +7713,8 @@ function _srh_nest_jsonResponse(ok, payload) {
 }
 function _srh_nest_collectSelection(doc) {
   var out = [];
-  if(!doc || !doc.selection || !doc.selection.length) return out;
-  for(var i = 0; i < doc.selection.length; i++) {
-    try {
-      if(doc.selection[i]) out.push(doc.selection[i]);
-    } catch(_eNestSel0) { }
-  }
+  if(!doc) return out;
+  out = _srh_selectionArray(doc);
   return out;
 }
 function _srh_nest_outlineTempText(doc) {
@@ -8168,7 +8333,7 @@ function signarama_helper_nest_captureSelectionAsSvg() {
     count = targets.length;
     if(!count) return 0;
     _nestRunOnSelection(targets, function() {
-      try {app.executeMenuCommand('Outline Stroke');} catch(_eNestOs4) { }
+      _srh_outlineStrokeSelection();
       try {app.executeMenuCommand('expandStyle');} catch(_eNestOs5) { }
       try {app.executeMenuCommand('expand');} catch(_eNestOs6) { }
     });
@@ -11140,7 +11305,9 @@ function _srh_generateLightboxId() {
   return String(ts) + '_' + String(r);
 }
 
-function _srh_getLightboxTag(item) {
+// knownName is optional: pass the item's name when the caller already read it,
+// to save a call to Illustrator (the live measures run this every 0.8 s).
+function _srh_getLightboxTag(item, knownName) {
   if(!item) return null;
   var note = '';
   try {note = String(item.note || '');} catch(_eN) {note = '';}
@@ -11151,7 +11318,10 @@ function _srh_getLightboxTag(item) {
     }
   }
   var nm = '';
-  try {nm = String(item.name || '');} catch(_eNm) {nm = '';}
+  if(knownName != null) nm = String(knownName);
+  else {
+    try {nm = String(item.name || '');} catch(_eNm) {nm = '';}
+  }
   if(!nm) return null;
   var m = /^SRH_LIGHTBOX_(OUTER|SUPPORT)_(.+)$/.exec(nm);
   if(m && m.length >= 3) {
@@ -11218,7 +11388,7 @@ function _srh_findAllLightboxData(doc) {
     if(!it) continue;
     var nm = '';
     try {nm = String(it.name || '');} catch(_eNm) {nm = '';}
-    var tag = _srh_getLightboxTag(it);
+    var tag = _srh_getLightboxTag(it, nm);
     if(tag && tag.role === 'outer') outerCandidates.push(it);
     else if(tag && tag.role === 'support') supportCandidates.push(it);
     else {
@@ -11594,10 +11764,11 @@ function signarama_helper_drawLedLayout(jsonStr) {
   }
 
   function _getSelectionBounds(doc) {
-    if(!doc.selection || doc.selection.length === 0) return [];
+    var selItems = _srh_selectionArray(doc);
+    if(!selItems.length) return [];
     var boundsList = [];
-    for(var i = 0; i < doc.selection.length; i++) {
-      var it = doc.selection[i];
+    for(var i = 0; i < selItems.length; i++) {
+      var it = selItems[i];
       if(!it) continue;
       var b = _getItemBounds(it);
       if(!b) continue;
@@ -12093,10 +12264,9 @@ function _srh_letterExpandItems(doc, items) {
   }
 }
 
-// Expand Appearance turns the Offset Path effect into a group holding the
-// offset paths. Don't follow it with Object > Expand ('expand'): on the
-// expanded group that leaves the selection invalid, so the script got nothing
-// back, fell back to the un-offset copy and drew LEDs on the original outline.
+// Expand Appearance turns the Offset Path effect into the offset paths.
+// Object > Expand ('expand') isn't needed after it: with nothing left to
+// expand it only throws.
 function _srh_letterExpandSelection() {
   try {app.executeMenuCommand('expandStyle');} catch(_eLexp0) { }
 }
@@ -12323,8 +12493,9 @@ function signarama_helper_addLedsToPath(jsonStr) {
   if(!(minCenterSpacingMm > 0)) minCenterSpacingMm = centerSpacingMm;
 
   var placementPaths = [];
-  for(var s = 0; s < doc.selection.length; s++) {
-    try {_srh_letter_collectPlacementPaths(doc.selection[s], placementPaths, true);} catch(_eLap1) { }
+  var selItems = _srh_selectionArray(doc);
+  for(var s = 0; s < selItems.length; s++) {
+    try {_srh_letter_collectPlacementPaths(selItems[s], placementPaths, true);} catch(_eLap1) { }
   }
   if(!placementPaths.length) return 'No paths found in the current selection.';
 
@@ -12690,9 +12861,16 @@ function _srh_conceptMapPoint(x, y, src, dst) {
 
 function _srh_conceptDistortPath(pathItem, src, dst) {
   var changed = 0;
-  if(!pathItem || !pathItem.pathPoints) return 0;
-  for(var i = 0; i < pathItem.pathPoints.length; i++) {
-    var pp = pathItem.pathPoints[i];
+  if(!pathItem) return 0;
+  // Fetch the point list and its length once; each pathItem.pathPoints access
+  // is a separate call to Illustrator.
+  var points = null;
+  try {points = pathItem.pathPoints;} catch(_eCdPts) {points = null;}
+  if(!points) return 0;
+  var count = 0;
+  try {count = points.length;} catch(_eCdLen) {count = 0;}
+  for(var i = 0; i < count; i++) {
+    var pp = points[i];
     var a = pp.anchor;
     var l = pp.leftDirection;
     var r = pp.rightDirection;
@@ -12761,8 +12939,7 @@ function _srh_conceptRunOutlineStrokeMenuAction() {
     return true;
   } catch(_eCosLive0) { }
   try {
-    app.executeMenuCommand('Outline Stroke');
-    try {app.executeMenuCommand('expandStyle');} catch(_eCosExpand1) { }
+    app.executeMenuCommand('OffsetPath v22');
     return true;
   } catch(_eCosLabel0) { }
   return false;

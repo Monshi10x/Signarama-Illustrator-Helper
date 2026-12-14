@@ -23,6 +23,15 @@
   function log(line) {
     appendLogLine($('log'), line);
   }
+  // Host results are JSON when Illustrator's engine has JSON, otherwise the
+  // hostscript's fallback JSON.stringify returns toSource() text.
+  function parseHostResult(res) {
+    const text = String(res == null ? '' : res);
+    try {return JSON.parse(text);} catch(_eParse1) { }
+    try {return JSON.parse(JSON.parse(text));} catch(_eParse2) { }
+    try {return Function('return ' + text)();} catch(_eParse3) { }
+    return null;
+  }
   function logDim(line) {
     appendLogLine($('dimensionsLog'), line);
   }
@@ -610,9 +619,15 @@
         showToast('Click 4 document locations with the Pen tool. Waiting for the fourth click...', {type: 'info', title: '4 point distort', duration: 9000});
         let captureAttempts = 0;
         const maxCaptureAttempts = 120;
+        // One request at a time: without this, a slow answer let requests pile
+        // up in the queue ahead of other panel actions.
+        let captureInFlight = false;
         const capturePoll = window.setInterval(function() {
+          if(captureInFlight) return;
+          captureInFlight = true;
           captureAttempts++;
           callJSX('signarama_helper_concept_captureFourPointClickPath()', function(captureRes) {
+            captureInFlight = false;
             const captureText = String(captureRes || '');
             if(/^WAIT:/i.test(captureText) && captureAttempts < maxCaptureAttempts) return;
             window.clearInterval(capturePoll);
@@ -636,7 +651,10 @@
             showToast('Waiting for artwork selection...', {type: 'info', title: '4 point distort', duration: 6500});
             let applyAttempts = 0;
             const maxApplyAttempts = 60;
+            let applyInFlight = false;
             const applyPoll = window.setInterval(function() {
+              if(applyInFlight) return;
+              applyInFlight = true;
               applyAttempts++;
               const opts = {
                 autoOutlineStroke: !!(conceptDistortAutoOutlineStroke && conceptDistortAutoOutlineStroke.checked),
@@ -644,6 +662,7 @@
                 autoGroup: !!(conceptDistortAutoGroup && conceptDistortAutoGroup.checked)
               };
               callJSX('signarama_helper_concept_applyFourPointDistort(' + JSON.stringify(opts) + ')', function(applyRes) {
+                applyInFlight = false;
                 const applyText = String(applyRes || '');
                 if(/^No artwork selected/i.test(applyText) && applyAttempts < maxApplyAttempts) return;
                 window.clearInterval(applyPoll);
@@ -3529,6 +3548,7 @@
 
     function runLightboxMeasureLiveTick(force) {
       if(lightboxMeasureLiveInFlight) return;
+      if(!force && isHostBusy()) return;
       lightboxMeasureLiveInFlight = true;
       const payload = {
         force: !!force,
@@ -3995,20 +4015,27 @@
     if(applyBtn) {
       applyBtn.onclick = () => {
         if(!coloursPendingApplyFns.length) return;
-        const fns = coloursPendingApplyFns.slice(0);
+        const builders = coloursPendingApplyFns.slice(0);
         coloursPendingApplyFns = [];
         coloursHasPendingChanges = false;
         refreshApplyButtonState();
-        let idx = 0;
-        function runNext() {
-          if(idx >= fns.length) {
-            refreshColours();
-            return;
+        // One host call and one pass over the document for every change. Each
+        // change matches objects by their colour before Apply, so swapping two
+        // colours works instead of both ending up the same.
+        const changes = [];
+        builders.forEach(build => {try {changes.push(build());} catch(_eBuildChange) { }});
+        const payload = JSON.stringify({changes: changes.map(ch => ch.request)}).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        callJSX('signarama_helper_replaceColors("' + payload + '")', (res) => {
+          const result = parseHostResult(res);
+          if(!result || result.error) {
+            log('Colours: apply failed: ' + (result && result.error ? result.error : String(res || 'no response')));
+            showToast('Could not apply colour changes.', {type: 'error', title: 'Colours'});
+          } else {
+            changes.forEach((ch, i) => {try {ch.onApplied((result.counts && result.counts[i]) || 0);} catch(_eApplied) { }});
+            log('Colours: applied ' + changes.length + ' change(s), updated ' + (result.updated || 0) + ' object colour(s).');
           }
-          const fn = fns[idx++];
-          try {fn(runNext);} catch(_eApplyNext) {runNext();}
-        }
-        runNext();
+          refreshColours();
+        });
       };
       refreshApplyButtonState();
     }
@@ -4291,8 +4318,10 @@
             swatch.style.background = 'linear-gradient(to right, ' + baseSwatchHex + ' 0 50%, ' + nextHex + ' 50% 100%)';
           }
 
-          function applyValues(onDone) {
-            const finish = () => { if(typeof onDone === 'function') onDone(); };
+          // Describes this row's change for the Apply button, which sends every
+          // change to Illustrator in one call (signarama_helper_replaceColors).
+          // onApplied gets the number of objects this change updated.
+          function buildChange() {
             if(colourEditState.mode === 'RGB') {
               const rRaw = parseFloat(inputs[0].value);
               const gRaw = parseFloat(inputs[1].value);
@@ -4303,34 +4332,15 @@
               const toHex = rgbToHex(r, g, b);
               const fromKey = entry.key || rgbKey(entry.r, entry.g, entry.b);
               const fromHex = entry.hex || rgbToHex(entry.r, entry.g, entry.b);
-              const payload = JSON.stringify({
-                fromKey: fromKey,
-                fromType: entry.type || '',
-                fromMode: 'RGB',
-                fromHex: fromHex,
-                toHex: toHex
-              }).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-              log('Colours: replace fromKey=' + (fromKey || '') + ' type=' + (entry.type || '') +
-                ' to=' + [r, g, b].join(',') + ' (inputs=' +
-                [inputs[0].value, inputs[1].value, inputs[2].value].join(',') + ')');
-              callJSX('signarama_helper_replaceColor("' + payload + '")', (result) => {
-                const match = (result || '').match(/Updated\s+(\d+)/i);
-                const updated = match ? parseInt(match[1], 10) : 0;
-                log('Colours: replace result=' + (result || '') + ' updated=' + updated);
-                swatch.style.background = toHex;
-                colourEditState.lastEdit = {
-                  mode: 'RGB',
-                  type: entry.type || '',
-                  fromKey: fromKey || '',
-                  fromHex: fromHex || '',
-                  toKey: rgbKey(r, g, b),
-                  r, g, b
-                };
-                log('Colours: apply RGB done toKey=' + colourEditState.lastEdit.toKey);
-                row.classList.remove('colour-row-dirty');
-                finish();
-              });
-              return;
+              log('Colours: replace fromKey=' + (fromKey || '') + ' type=' + (entry.type || '') + ' to=' + [r, g, b].join(','));
+              return {
+                request: {fromKey: fromKey, fromType: entry.type || '', fromMode: 'RGB', fromHex: fromHex, toHex: toHex},
+                onApplied: () => {
+                  swatch.style.background = toHex;
+                  colourEditState.lastEdit = {mode: 'RGB', type: entry.type || '', fromKey: fromKey || '', fromHex: fromHex || '', toKey: rgbKey(r, g, b), r, g, b};
+                  row.classList.remove('colour-row-dirty');
+                }
+              };
             }
             const cRaw = parseFloat(inputs[0].value);
             const mRaw = parseFloat(inputs[1].value);
@@ -4340,33 +4350,16 @@
             const m = isFinite(mRaw) ? mRaw : num(entry.m);
             const y = isFinite(yRaw) ? yRaw : num(entry.y);
             const k = isFinite(kRaw) ? kRaw : num(entry.k);
-            const payload = JSON.stringify({
-              fromKey: entry.key || '',
-              fromType: entry.type || '',
-              fromMode: 'CMYK',
-              toCmyk: {c, m, y, k}
-            }).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-            log('Colours: replace fromKey=' + (entry.key || '') + ' type=' + (entry.type || '') +
-              ' to=' + [c, m, y, k].join(',') + ' (inputs=' +
-              [inputs[0].value, inputs[1].value, inputs[2].value, inputs[3].value].join(',') + ')');
-            callJSX('signarama_helper_replaceColor("' + payload + '")', (result) => {
-              const match = (result || '').match(/Updated\s+(\d+)/i);
-              const updated = match ? parseInt(match[1], 10) : 0;
-              log('Colours: replace result=' + (result || '') + ' updated=' + updated);
-              if(!updated) { finish(); return; }
-              swatch.style.background = cmykToHex(c, m, y, k);
-              colourEditState.lastEdit = {
-                mode: 'CMYK',
-                type: entry.type || '',
-                fromKey: entry.key || '',
-                fromHex: entry.hex || '',
-                toKey: cmykKey(c, m, y, k),
-                c, m, y, k
-              };
-              log('Colours: apply CMYK done toKey=' + colourEditState.lastEdit.toKey);
-              row.classList.remove('colour-row-dirty');
-              finish();
-            });
+            log('Colours: replace fromKey=' + (entry.key || '') + ' type=' + (entry.type || '') + ' to=' + [c, m, y, k].join(','));
+            return {
+              request: {fromKey: entry.key || '', fromType: entry.type || '', fromMode: 'CMYK', toCmyk: {c, m, y, k}},
+              onApplied: (updated) => {
+                if(!updated) return;
+                swatch.style.background = cmykToHex(c, m, y, k);
+                colourEditState.lastEdit = {mode: 'CMYK', type: entry.type || '', fromKey: entry.key || '', fromHex: entry.hex || '', toKey: cmykKey(c, m, y, k), c, m, y, k};
+                row.classList.remove('colour-row-dirty');
+              }
+            };
           }
 
           let rowDirty = false;
@@ -4375,7 +4368,7 @@
             rowDirty = true;
             row.classList.add('colour-row-dirty');
             coloursHasPendingChanges = true;
-            coloursPendingApplyFns.push((done) => applyValues(done));
+            coloursPendingApplyFns.push(buildChange);
             if(typeof window.refreshColoursApplyState === 'function') window.refreshColoursApplyState();
             previewSwatch();
           }
@@ -5393,6 +5386,11 @@
 
   const jsxRequestQueue = [];
   let jsxRequestInFlight = false;
+  // True while Illustrator is running or waiting to run a panel request.
+  // Background polls skip a beat then, so they don't delay button actions.
+  function isHostBusy() {
+    return jsxRequestInFlight || jsxRequestQueue.length > 0;
+  }
 
   function drainJSXQueue() {
     if(jsxRequestInFlight || !jsxRequestQueue.length) return;
