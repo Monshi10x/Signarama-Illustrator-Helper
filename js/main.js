@@ -2046,6 +2046,25 @@
     };
     if(document.querySelector('.tab[data-tab="tab-corebridge"].active') || (document.querySelector('.tab[data-tab="tab-corebridge"]') && !document.getElementById('tab-corebridge').classList.contains('hidden'))) {
       scheduleCorebridgeInitialFetch();
+    } else {
+      warmCorebridgeProxy();
+    }
+    // The proxy (App Engine, min_instances 0) starts cold: its first data
+    // request boots the instance and logs into Corebridge with a headless
+    // browser (~16 s against ~1 s warm). Make that request in the background
+    // when the panel opens, so Pull Data is fast. The data is discarded;
+    // requesting "/" would wake the instance but not log in.
+    function warmCorebridgeProxy() {
+      if(corebridgeFetchPromise) return;
+      const started = Date.now();
+      fetch(corebridgePrimaryDataUrl() + '?warmup=1&_ts=' + started, {method: 'GET', cache: 'no-store', credentials: 'omit'})
+        .then((res) => {
+          log('Corebridge proxy warm-up: HTTP ' + res.status + ' in ' + (Date.now() - started) + ' ms.');
+          return res.text();
+        })
+        .catch((err) => {
+          log('Corebridge proxy warm-up failed: ' + ((err && err.message) ? err.message : err));
+        });
     }
     if(corebridgePullData) {
       corebridgePullData.onclick = async () => {

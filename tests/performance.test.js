@@ -277,3 +277,8 @@ test('Corebridge follow-up requests run in parallel and keep their order', () =>
   assert.match(main, /Promise\.all\(productNotesCalls\.map\(\(call\) => settle\(call, fetchCorebridgeProductNotesAll\)\)\)/);
   assert.doesNotMatch(main, /const quoteData = await fetchCorebridgeQuoteLevelData\(call\);/);
 });
+
+test('the panel warms the Corebridge proxy on open unless the Proofs tab already fetches', () => {
+  assert.match(main, /scheduleCorebridgeInitialFetch\(\);\r?\n    \} else \{\r?\n      warmCorebridgeProxy\(\);/);
+  assert.match(main, /function warmCorebridgeProxy\(\) \{\r?\n      if\(corebridgeFetchPromise\) return;[\s\S]{0,200}corebridgePrimaryDataUrl\(\) \+ '\?warmup=1/);
+});
