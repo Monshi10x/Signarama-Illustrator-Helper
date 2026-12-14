@@ -1962,7 +1962,7 @@ function signarama_helper_applyPathBleed(jsonStr) {
 
   function _runOnSelection(items, fn) {
     if(!items) return false;
-    var list = items.length ? items : [items];
+    var list = (items instanceof Array) ? items : [items]; // PathItem has its own .length (path length), so test for a real array
     if(!list.length) return false;
     var prevSel = null;
     try {prevSel = doc.selection;} catch(_eS0) {prevSel = null;}
@@ -12045,7 +12045,7 @@ function _srh_letter_drawModule(ledLayer, lineLayer, cx, cy, widthPt, heightPt, 
 
 function _srh_letterRunOnSelection(doc, items, fn) {
   if(!doc || !items || !fn) return false;
-  var list = items.length ? items : [items];
+  var list = (items instanceof Array) ? items : [items]; // PathItem has its own .length (path length), so test for a real array
   if(!list.length) return false;
   var prevSel = null;
   try {prevSel = doc.selection;} catch(_eLrs0) {prevSel = null;}
@@ -12068,7 +12068,7 @@ function _srh_letterRunOnSelection(doc, items, fn) {
 // the user's selection once per run, so this only clears it afterwards.
 function _srh_letterExpandItems(doc, items) {
   if(!doc || !items) return [];
-  var list = items.length ? items : [items];
+  var list = (items instanceof Array) ? items : [items]; // PathItem has its own .length (path length), so test for a real array
   if(!list.length) return [];
   try {doc.selection = null;} catch(_eLex1) { }
   try {
@@ -12093,9 +12093,12 @@ function _srh_letterExpandItems(doc, items) {
   }
 }
 
+// Expand Appearance turns the Offset Path effect into a group holding the
+// offset paths. Don't follow it with Object > Expand ('expand'): on the
+// expanded group that leaves the selection invalid, so the script got nothing
+// back, fell back to the un-offset copy and drew LEDs on the original outline.
 function _srh_letterExpandSelection() {
   try {app.executeMenuCommand('expandStyle');} catch(_eLexp0) { }
-  try {app.executeMenuCommand('expand');} catch(_eLexp1) { }
 }
 
 function _srh_letter_itemBounds(item) {
@@ -12105,6 +12108,19 @@ function _srh_letter_itemBounds(item) {
     try {b = item.geometricBounds;} catch(_eLib1) {b = null;}
   }
   return (b && b.length === 4) ? b : null;
+}
+
+// Type, point count and rounded bounds of a path or compound path: equal keys
+// mean the same outline.
+function _srh_letter_shapeKey(item) {
+  try {
+    var tn = String(item.typename || '');
+    var count = tn === 'CompoundPathItem' ? item.pathItems.length : item.pathPoints.length;
+    var b = item.geometricBounds;
+    return tn + ':' + count + ':' + Math.round(b[0]) + ',' + Math.round(b[1]) + ',' + Math.round(b[2]) + ',' + Math.round(b[3]);
+  } catch(_eLsk) {
+    return '';
+  }
 }
 
 // Stage 1 of an offset: duplicate the source into the temp layer and apply the
@@ -12161,25 +12177,34 @@ function _srh_letter_finishOffset(doc, prep, tempLayer) {
     try {if(working) working.remove();} catch(_eLos5) { }
     return [];
   }
+  // Without expanded items the copy still holds the original outline (the
+  // offset is only a live effect), so placing LEDs on it would put them on the
+  // letter's edge instead of the offset. Skip it.
+  if(!expandedItems || !expandedItems.length) {
+    if(_srh_letterDebugLines) _srh_letterDbg('offset expand returned nothing; skipped');
+    try {if(working) working.remove();} catch(_eLosNoExp) { }
+    return [];
+  }
+  var found = [];
+  for(var ei = 0; ei < expandedItems.length; ei++) {
+    var ex = expandedItems[ei];
+    if(!ex) continue;
+    var exType = '';
+    try {exType = String(ex.typename || '');} catch(_eLosExType) {exType = '';}
+    if(exType === 'GroupItem') _srh_letter_collectPlacementRoots(ex, found);
+    else if(exType === 'PathItem' || exType === 'CompoundPathItem') found.push(ex);
+  }
+  // A stroked letter expands into a filled copy and a stroked copy of the same
+  // offset outline. Keep one, or every LED would be drawn twice.
   var roots = [];
-  if(expandedItems && expandedItems.length) {
-    for(var ei = 0; ei < expandedItems.length; ei++) {
-      var ex = expandedItems[ei];
-      if(!ex) continue;
-      var exType = '';
-      try {exType = String(ex.typename || '');} catch(_eLosExType) {exType = '';}
-      if(exType === 'GroupItem') _srh_letter_collectPlacementRoots(ex, roots);
-      else if(exType === 'PathItem' || exType === 'CompoundPathItem') roots.push(ex);
-    }
-  } else {
-    _srh_letter_collectPlacementRoots(working, roots);
+  var seenShapes = {};
+  for(var fi = 0; fi < found.length; fi++) {
+    var shapeKey = _srh_letter_shapeKey(found[fi]);
+    if(shapeKey && seenShapes[shapeKey]) continue;
+    if(shapeKey) seenShapes[shapeKey] = true;
+    roots.push(found[fi]);
   }
-  if(!roots.length) {
-    var workingType = '';
-    try {workingType = String(working.typename || '');} catch(_eLosType) {workingType = '';}
-    if(workingType === 'PathItem' || workingType === 'CompoundPathItem') roots.push(working);
-  }
-  if(_srh_letterDebugLines) _srh_letterDbg('offset roots=' + roots.length);
+  if(_srh_letterDebugLines) _srh_letterDbg('offset roots=' + roots.length + (found.length !== roots.length ? ' (' + (found.length - roots.length) + ' duplicate outline(s) dropped)' : ''));
   if(!roots.length) {
     try {if(working) working.remove();} catch(_eLos6) { }
     return [];

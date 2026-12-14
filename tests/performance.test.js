@@ -148,3 +148,16 @@ test('Colours tab reuses the last scan when opened and rich black only redraws',
   assert.match(main, /btnRefreshColours[\s\S]{0,80}refreshColours\(\{showToastOnComplete: true\}\)/);
   assert.doesNotMatch(main, /Colours: row values/);
 });
+
+test('letter offsets expand single paths and never place LEDs on the un-offset outline', () => {
+  // PathItem has its own .length (the path length), so "items.length ? items : [items]"
+  // treated a single path as a list and selected nothing to expand.
+  assert.doesNotMatch(host, /var list = items\.length \? items : \[items\];/);
+  assert.equal((host.match(/var list = \(items instanceof Array\) \? items : \[items\];/g) || []).length, 3);
+  // Object > Expand after Expand Appearance left the selection invalid.
+  assert.doesNotMatch(hostFunction('_srh_letterExpandSelection'), /'expand'\)/);
+  const finish = hostFunction('_srh_letter_finishOffset');
+  assert.match(finish, /if\(!expandedItems \|\| !expandedItems\.length\) \{[\s\S]{0,200}return \[\];/);
+  assert.doesNotMatch(finish, /roots\.push\(working\)/);
+  assert.match(finish, /_srh_letter_shapeKey\(found\[fi\]\)/);
+});
