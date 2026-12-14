@@ -50,9 +50,9 @@ test('Windows installer displays each operator-facing update phase', () => {
   assert.match(script, /Update failed:/);
 });
 
-test('colour scan ignores group containers and exposes chunk progress', () => {
+test('colour scan reads paths and text frames directly and exposes chunk progress', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'hostscript.jsx'), 'utf8');
-  assert.match(script, /item\.typename !== "GroupItem"/);
+  assert.match(script, /var paths = doc\.pathItems, texts = doc\.textFrames;/);
   assert.match(script, /signarama_helper_stepDocumentColorScan/);
   assert.match(script, /position:state\.position, total:state\.total/);
   assert.doesNotMatch(script, /if\(it\.typename === "GroupItem"\) \{\s*_srh_walkPageItems\(it, cb\)/);

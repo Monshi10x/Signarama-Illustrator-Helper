@@ -3,13 +3,28 @@
   function $(id) {return document.getElementById(id);}
   function $all(sel) {return Array.prototype.slice.call(document.querySelectorAll(sel));}
 
+  // Appends a line as its own text node. "textContent +=" copied the whole log
+  // on every line, so logging slowed down as the log grew. Old lines are
+  // dropped past LOG_MAX_LINES, and scrolling to the bottom happens once per
+  // frame instead of once per line.
+  const LOG_MAX_LINES = 2000;
+  const logScrollPending = new Set();
+  function appendLogLine(el, line) {
+    if(!el) return;
+    el.appendChild(document.createTextNode(String(line) + '\n'));
+    while(el.childNodes.length > LOG_MAX_LINES) el.removeChild(el.firstChild);
+    if(logScrollPending.has(el)) return;
+    logScrollPending.add(el);
+    requestAnimationFrame(() => {
+      logScrollPending.delete(el);
+      el.scrollTop = el.scrollHeight;
+    });
+  }
   function log(line) {
-    const el = $('log');
-    if(el) {el.textContent += String(line) + '\n'; el.scrollTop = el.scrollHeight;}
+    appendLogLine($('log'), line);
   }
   function logDim(line) {
-    const el = $('dimensionsLog');
-    if(el) {el.textContent += String(line) + '\n'; el.scrollTop = el.scrollHeight;}
+    appendLogLine($('dimensionsLog'), line);
   }
   function setStatus(txt) {
     const el = $('status');
@@ -188,6 +203,9 @@
   let stopCorebridgeFlashTickPollingFn = null;
   let coloursPendingApplyFns = [];
   let coloursHasPendingChanges = false;
+  // Last completed colour scan: {colors, debug, fingerprint, scannedAt}.
+  let coloursLastScan = null;
+  let coloursScanInProgress = false;
   let copiedColourValues = null;
   let isLargeArtboard = false;
   let refreshLightboxArtboardScaleNotice = null;
@@ -427,7 +445,7 @@
       tabs.forEach(t => t.classList.toggle('active', t.getAttribute('data-tab') === tabId));
       panels.forEach(p => p.classList.toggle('hidden', p.id !== tabId));
       if(tabId === 'tab-colours' && typeof window.refreshColours === 'function') {
-        window.refreshColours();
+        window.refreshColours({useCache: true});
       }
       if(tabId === 'tab-lightbox' && typeof refreshLightboxArtboardScaleNotice === 'function') {
         refreshLightboxArtboardScaleNotice();
@@ -2239,9 +2257,7 @@
     const output = $('scriptsLog');
 
     function scriptLog(message) {
-      if(!output) return;
-      output.textContent += String(message == null ? '' : message) + '\n';
-      output.scrollTop = output.scrollHeight;
+      appendLogLine(output, message == null ? '' : message);
     }
     function reportResult(result, title) {
       const text = String(result == null ? '' : result);
@@ -2395,10 +2411,7 @@
 
     function logNest(line) {
       log('[Nest] ' + String(line));
-      if(logEl) {
-        logEl.textContent += String(line) + '\n';
-        logEl.scrollTop = logEl.scrollHeight;
-      }
+      appendLogLine(logEl, line);
     }
 
     function saveNestBackup(payload) {
@@ -3786,6 +3799,7 @@
         subsequentOffsetMm: num(($('letterSubsequentOffsetMm') && $('letterSubsequentOffsetMm').value) || 0),
         maxLedsInSeries: parseInt((($('letterMaxLedsInSeries') && $('letterMaxLedsInSeries').value) || 0), 10) || 50,
         rotationDeg: num(($('letterRotationDeg') && $('letterRotationDeg').value) || 0),
+        debug: !!($('letterDebugLog') && $('letterDebugLog').checked),
         isLargeArtboard: isLargeArtboard
       };
     }
@@ -3969,7 +3983,9 @@
       settingsPanel.classList.toggle('hidden', !show);
       settingsBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
     };
-    ['richBlackC', 'richBlackM', 'richBlackY', 'richBlackK'].forEach(id => {const input = $(id); if(input) input.addEventListener('change', () => refreshColours());});
+    // Rich black only changes how rows are flagged, so redraw the last scan
+    // instead of scanning the document again.
+    ['richBlackC', 'richBlackM', 'richBlackY', 'richBlackK'].forEach(id => {const input = $(id); if(input) input.addEventListener('change', () => refreshColours({rerenderOnly: true}));});
     const applyBtn = $('btnApplyColours');
     function refreshApplyButtonState() {
       if(!applyBtn) return;
@@ -4000,6 +4016,9 @@
     window.refreshColours = refreshColours;
   }
 
+  // Milliseconds of scanning per host call: long enough to keep round trips
+  // few, short enough for the progress bar to move and the panel to respond.
+  const COLOUR_SCAN_STEP_MS = 150;
   function refreshColours(options) {
     const showToastOnComplete = !!(options && options.showToastOnComplete);
     const list = $('coloursList');
@@ -4012,8 +4031,26 @@
       focusType: focused.dataset.focusType,
       index: focused.dataset.focusIndex
     } : null;
+
+    if(options && options.rerenderOnly && coloursLastScan) {
+      renderColourRows(coloursLastScan.colors, coloursLastScan.debug);
+      return;
+    }
+    // Opening the tab reuses the last scan while the document looks the same
+    // (same document, colour mode and object counts). Refresh always rescans.
+    // Opening the tab while a scan is still running leaves that scan going.
+    if(options && options.useCache && coloursScanInProgress) return;
+    if(options && options.useCache && coloursLastScan) {
+      callJSX('signarama_helper_getDocumentColorFingerprint()', function(fp) {
+        if(String(fp || '') === coloursLastScan.fingerprint) return;
+        refreshColours();
+      });
+      return;
+    }
+
     list.innerHTML = '';
     if(countEl) countEl.textContent = 'Document colours: 0';
+    coloursScanInProgress = true;
 
     callJSX('signarama_helper_getDocumentColorMode()', function(modeRes) {
       const mode = String(modeRes || '').replace(/"/g, '').trim() || 'CMYK';
@@ -4032,10 +4069,12 @@
         if(!res) {
           log('Colours: no response from JSX.');
           if(showToastOnComplete) showToast('No response from colour scan.', {type: 'warn', title: 'Refresh colours'});
+          coloursScanInProgress = false;
           if(progressWrap) progressWrap.classList.add('hidden'); return;
         }
         let data = null;
         let debug = null;
+        let fingerprint = '';
         try {data = JSON.parse(res);} catch(_e1) {
           try {data = JSON.parse(JSON.parse(res));} catch(_e2) {
             try {data = Function('return ' + res)();} catch(_e3) {data = null;}
@@ -4044,16 +4083,18 @@
         if(!data) {
           log('Colours raw response: ' + res);
           if(showToastOnComplete) showToast('Failed to parse colour scan response.', {type: 'error', title: 'Refresh colours'});
+          coloursScanInProgress = false;
           if(progressWrap) progressWrap.classList.add('hidden'); return;
         }
         if(data && typeof data.position === 'number') {
           if(progressBar) {progressBar.max = Math.max(1, data.total || 0); progressBar.value = data.position || 0;}
           if(progressText) progressText.textContent = 'Scanning objects: ' + (data.position || 0) + ' / ' + (data.total || 0);
-          if(!data.done) {setTimeout(() => scanStep('signarama_helper_stepDocumentColorScan(125)'), 0); return;}
+          if(!data.done) {setTimeout(() => scanStep('signarama_helper_stepDocumentColorScan(' + COLOUR_SCAN_STEP_MS + ')'), 0); return;}
           if(progressWrap) progressWrap.classList.add('hidden');
         }
         if(data && data.colors && Array.isArray(data.colors)) {
           debug = data.debug || null;
+          fingerprint = String(data.fingerprint || '');
           if(data.mode) {
             colourEditState.mode = data.mode;
             if(banner) {
@@ -4063,9 +4104,20 @@
           }
           data = data.colors;
         }
+        coloursScanInProgress = false;
         if(!data || !Array.isArray(data)) return;
-        if(countEl) countEl.textContent = 'Document colours: ' + data.length + (debug ? ' (items: ' + (debug.totalItems || 0) + ', scanned: ' + (debug.scanned || 0) + ', path: ' + (debug.pathItems || 0) + ', text: ' + (debug.textFrames || 0) + ', fallback: ' + (debug.fallbackUsed ? 'yes' : 'no') + ')' : '');
+        coloursLastScan = {colors: data, debug: debug, fingerprint: fingerprint, scannedAt: new Date()};
         if(showToastOnComplete) showToast('Found ' + data.length + ' document colours.', {type: 'success', title: 'Refresh colours'});
+        renderColourRows(data, debug);
+      }); }
+      scanStep('signarama_helper_beginDocumentColorScan()');
+    });
+
+    function renderColourRows(data, debug) {
+        list.innerHTML = '';
+        const scannedAt = coloursLastScan && coloursLastScan.scannedAt ? coloursLastScan.scannedAt.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '';
+        if(countEl) countEl.textContent = 'Document colours: ' + data.length + (debug ? ' (items: ' + (debug.totalItems || 0) + ', scanned: ' + (debug.scanned || 0) + ', path: ' + (debug.pathItems || 0) + ', text: ' + (debug.textFrames || 0) + (debug.elapsedMs != null ? ', ' + (Math.round(debug.elapsedMs / 100) / 10) + ' s' : '') + ')' : '') + (scannedAt ? ' · scanned ' + scannedAt : '');
+        if(countEl) countEl.title = 'Opening this tab reuses the last scan unless objects were added or removed. Press Refresh after recolouring artwork outside this tab.';
 
         function round1(v) {
           return Math.round(v * 10) / 10;
@@ -4131,17 +4183,8 @@
         coloursHasPendingChanges = false;
         if(typeof window.refreshColoursApplyState === 'function') window.refreshColoursApplyState();
 
+        const rowsFragment = document.createDocumentFragment();
         data.forEach((entry) => {
-          if(colourEditState.mode === 'RGB') {
-            log('Colours: row values key=' + (entry.key || '') + ' type=' + (entry.type || '') +
-              ' rgb=' + [entry.r, entry.g, entry.b].join(',') + ' hex=' + (entry.hex || ''));
-          } else {
-            log('Colours: row values key=' + (entry.key || '') + ' type=' + (entry.type || '') +
-              ' cmyk=' + [entry.c, entry.m, entry.y, entry.k].join(',') + ' hex=' + (entry.hex || ''));
-          }
-          log('Colours: row values key=' + (entry.key || '') + ' type=' + (entry.type || '') +
-            ' cmyk=' + [entry.c, entry.m, entry.y, entry.k].join(',') + ' hex=' + (entry.hex || ''));
-
           const row = document.createElement('div');
           row.className = 'row colour-row-shell';
           row.style.alignItems = 'center';
@@ -4413,8 +4456,9 @@
               row.appendChild(fix);
             }
           }
-          list.appendChild(row);
+          rowsFragment.appendChild(row);
         });
+        list.appendChild(rowsFragment);
 
         if(debug) {
           const dbgText = 'Debug: total=' + (debug.totalItems || 0) +
@@ -4453,9 +4497,7 @@
             try {nextFocus.select();} catch(_eSel3) { }
           }
         }
-      }); }
-      scanStep('signarama_helper_beginDocumentColorScan()');
-    });
+    }
   }
 
   function cmykToHex(c, m, y, k) {

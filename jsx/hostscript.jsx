@@ -840,53 +840,171 @@ function signarama_helper_getDocumentColors() {
 }
 
 var _srhColourScanState = null;
+
+// A cheap signature of the document, so the panel can reuse its last colour
+// scan when the Colours tab is opened again. It changes when the document,
+// colour mode or number of paths / text frames changes. Recolouring artwork
+// does not change it, so the panel's Refresh button always rescans.
+function _srh_documentColourFingerprint(doc) {
+  var name = "";
+  try {name = doc.fullName.fsName;} catch(_eFpName) {
+    try {name = doc.name;} catch(_eFpName2) {name = "";}
+  }
+  var mode = "";
+  try {mode = doc.documentColorSpace === DocumentColorSpace.RGB ? "RGB" : "CMYK";} catch(_eFpMode) {mode = "";}
+  var paths = -1, texts = -1;
+  try {paths = doc.pathItems.length;} catch(_eFpPaths) { }
+  try {texts = doc.textFrames.length;} catch(_eFpTexts) { }
+  return [name, mode, paths, texts].join("|");
+}
+
+function signarama_helper_getDocumentColorFingerprint() {
+  if(!app.documents.length) return "";
+  return _srh_documentColourFingerprint(app.activeDocument);
+}
+
+// Raw colour values as a string, read without any colour conversion. Repeated
+// colours are recognised from this before the (slow) conversion runs.
+function _srh_colourRawKey(color) {
+  if(!color) return null;
+  var tn = color.typename;
+  if(tn === "CMYKColor") return "C" + color.cyan + "," + color.magenta + "," + color.yellow + "," + color.black;
+  if(tn === "RGBColor") return "R" + color.red + "," + color.green + "," + color.blue;
+  if(tn === "GrayColor") return "G" + color.gray;
+  // The conversion uses the spot's base colour (not its tint), so the name is enough.
+  if(tn === "SpotColor") return "S" + (color.spot ? color.spot.name : "");
+  return null;
+}
+
+// Converts a colour once per distinct raw value and returns the row fields
+// (without the fill/stroke type), or null if it cannot be listed.
+function _srh_colourScanConvert(state, color) {
+  var raw = null;
+  try {raw = _srh_colourRawKey(color);} catch(_eRaw) {raw = null;}
+  if(raw !== null && state.converted.hasOwnProperty(raw)) return state.converted[raw];
+  var info = null;
+  if(state.mode === "RGB") {
+    var rgb = _srh_colorToRgb(color);
+    var rgbKey = rgb ? _srh_rgbKey(rgb) : "";
+    if(rgbKey) info = {key:rgbKey, hex:_srh_rgbToHex(rgb), r:_srh_round(rgb.r,2), g:_srh_round(rgb.g,2), b:_srh_round(rgb.b,2), label:_srh_rgbLabel(rgb)};
+  } else {
+    var cmyk = _srh_colorToCmyk(color);
+    var key = cmyk ? _srh_colorKey(cmyk) : "";
+    if(key) info = {key:key, hex:_srh_cmykToHex(cmyk), c:_srh_round(cmyk.c,2), m:_srh_round(cmyk.m,2), y:_srh_round(cmyk.y,2), k:_srh_round(cmyk.k,2), label:_srh_cmykLabel(cmyk)};
+  }
+  if(raw !== null) state.converted[raw] = info;
+  return info;
+}
+
 function _srh_colourScanAdd(color, typeLabel) {
   var state = _srhColourScanState;
-  if(!state || !color || color.typename === "NoColor" || color.typename === "GradientColor" || color.typename === "PatternColor") return;
+  if(!state || !color) return;
+  var tn = color.typename;
+  if(tn === "NoColor" || tn === "GradientColor" || tn === "PatternColor") return;
   var typeKey = typeLabel || "fill";
-  if(state.mode === "RGB") {
-    var rgb = _srh_colorToRgb(color), rgbKey = rgb ? _srh_rgbKey(rgb) : "", rgbComposite = rgbKey + "|" + typeKey;
-    if(!rgbKey || state.seen[rgbComposite]) return;
-    state.seen[rgbComposite] = true;
-    state.list.push({key:rgbKey, type:typeKey, hex:_srh_rgbToHex(rgb), r:_srh_round(rgb.r,2), g:_srh_round(rgb.g,2), b:_srh_round(rgb.b,2), label:typeKey.toUpperCase()+"  "+_srh_rgbLabel(rgb)});
-    return;
-  }
-  var cmyk = _srh_colorToCmyk(color), key = cmyk ? _srh_colorKey(cmyk) : "", composite = key + "|" + typeKey;
-  if(!key || state.seen[composite]) return;
+  var info = _srh_colourScanConvert(state, color);
+  if(!info) return;
+  var composite = info.key + "|" + typeKey;
+  if(state.seen[composite]) return;
   state.seen[composite] = true;
-  state.list.push({key:key, type:typeKey, hex:_srh_cmykToHex(cmyk), c:_srh_round(cmyk.c,2), m:_srh_round(cmyk.m,2), y:_srh_round(cmyk.y,2), k:_srh_round(cmyk.k,2), label:typeKey.toUpperCase()+"  "+_srh_cmykLabel(cmyk)});
+  var entry = {key:info.key, type:typeKey, hex:info.hex, label:typeKey.toUpperCase() + "  " + info.label};
+  if(state.mode === "RGB") {entry.r = info.r; entry.g = info.g; entry.b = info.b;}
+  else {entry.c = info.c; entry.m = info.m; entry.y = info.y; entry.k = info.k;}
+  state.list.push(entry);
 }
-function signarama_helper_beginDocumentColorScan() {
-  if(!app.documents.length) return JSON.stringify({done:true, position:0, total:0, colors:[], mode:"CMYK"});
-  var doc = app.activeDocument, items = [];
-  // document.pageItems is already a flat collection. Ignore group containers so
-  // descendants are not visited once through the group and again in the document.
-  for(var i=0; i<doc.pageItems.length; i++) {
-    var item = doc.pageItems[i];
-    if(item && item.typename !== "GroupItem") items.push(item);
+
+// True when the item's layer and all its parent layers are visible and
+// unlocked. Results are cached per layer; the cache is bounded in case the
+// host hands back a different wrapper object for the same layer.
+function _srh_colourScanLayerUsable(state, item) {
+  var layer = null;
+  try {layer = item.layer;} catch(_eLayer) {return true;}
+  if(!layer) return true;
+  var cache = state.layerCache;
+  for(var i = 0; i < cache.length; i++) {
+    if(cache[i].layer === layer) return cache[i].usable;
   }
-  _srhColourScanState = {items:items, position:0, total:items.length, seen:{}, list:[], mode:doc.documentColorSpace === DocumentColorSpace.RGB ? "RGB" : "CMYK", pathItems:0, textFrames:0, scanned:0};
-  return JSON.stringify({done:items.length===0, position:0, total:items.length, mode:_srhColourScanState.mode, colors:items.length ? null : []});
+  var usable = true;
+  try {
+    var l = layer;
+    while(l && l.typename === "Layer") {
+      if(l.locked || !l.visible) {usable = false; break;}
+      l = l.parent;
+    }
+  } catch(_eLayerWalk) { }
+  if(cache.length < 64) cache.push({layer:layer, usable:usable});
+  return usable;
 }
-function signarama_helper_stepDocumentColorScan(batchSize) {
+
+function signarama_helper_beginDocumentColorScan() {
+  if(!app.documents.length) return JSON.stringify({done:true, position:0, total:0, colors:[], mode:"CMYK", fingerprint:""});
+  var doc = app.activeDocument;
+  // doc.pathItems holds every path, including those inside groups and compound
+  // paths, and doc.textFrames every text frame. Scanning these two lists
+  // directly avoids walking and type-checking every page item first.
+  var paths = doc.pathItems, texts = doc.textFrames;
+  var pathCount = 0, textCount = 0;
+  try {pathCount = paths.length;} catch(_ePathCount) {pathCount = 0;}
+  try {textCount = texts.length;} catch(_eTextCount) {textCount = 0;}
+  _srhColourScanState = {
+    paths:paths, texts:texts, pathCount:pathCount, textCount:textCount,
+    position:0, total:pathCount + textCount, seen:{}, converted:{}, list:[], layerCache:[],
+    mode:doc.documentColorSpace === DocumentColorSpace.RGB ? "RGB" : "CMYK",
+    fingerprint:_srh_documentColourFingerprint(doc),
+    startedMs:new Date().getTime(),
+    pathItems:0, textFrames:0, scanned:0
+  };
+  var state = _srhColourScanState;
+  var result = {done:state.total === 0, position:0, total:state.total, mode:state.mode};
+  if(state.total === 0) {
+    result.colors = [];
+    result.fingerprint = state.fingerprint;
+    result.debug = {totalItems:0, scanned:0, pathItems:0, textFrames:0, fallbackUsed:false};
+    _srhColourScanState = null;
+  }
+  return JSON.stringify(result);
+}
+
+// Scans for about budgetMs milliseconds (default 150), then returns progress.
+function signarama_helper_stepDocumentColorScan(budgetMs) {
   var state = _srhColourScanState;
   if(!state) return JSON.stringify({error:"Colour scan was not started."});
-  var end = Math.min(state.total, state.position + Math.max(1, Number(batchSize)||100));
-  for(; state.position<end; state.position++) {
-    var it = state.items[state.position];
-    if(!it || it.typename === "RasterItem" || it.typename === "PlacedItem") continue;
-    try {if(it.locked || it.hidden || (it.layer && (it.layer.locked || !it.layer.visible))) continue;} catch(_eScanVisibility) { }
-    if(it.typename === "PathItem") {
-      state.pathItems++; try {if(it.filled) _srh_colourScanAdd(it.fillColor,"fill");} catch(_eScanFill) {} try {if(it.stroked) _srh_colourScanAdd(it.strokeColor,"stroke");} catch(_eScanStroke) {} state.scanned++;
-    } else if(it.typename === "CompoundPathItem") {
-      for(var p=0; p<it.pathItems.length; p++) {var pi=it.pathItems[p]; try {if(pi.filled) _srh_colourScanAdd(pi.fillColor,"fill");} catch(_eCpf) {} try {if(pi.stroked) _srh_colourScanAdd(pi.strokeColor,"stroke");} catch(_eCps) {}} state.scanned++;
-    } else if(it.typename === "TextFrame") {
-      state.textFrames++; try {var tr=it.textRange.characterAttributes; _srh_colourScanAdd(tr.fillColor,"fill"); _srh_colourScanAdd(tr.strokeColor,"stroke");} catch(_eScanText) {} state.scanned++;
+  var budget = Math.max(20, Number(budgetMs) || 150);
+  var started = new Date().getTime();
+  var sinceCheck = 0;
+  while(state.position < state.total) {
+    var idx = state.position++;
+    var isText = idx >= state.pathCount;
+    var it = null;
+    try {it = isText ? state.texts[idx - state.pathCount] : state.paths[idx];} catch(_eScanItem) {it = null;}
+    if(it) {
+      var usable = true;
+      try {if(it.locked || it.hidden) usable = false;} catch(_eScanVisibility) { }
+      if(usable && !_srh_colourScanLayerUsable(state, it)) usable = false;
+      if(usable && !isText) {
+        state.pathItems++;
+        try {if(it.filled) _srh_colourScanAdd(it.fillColor, "fill");} catch(_eScanFill) { }
+        try {if(it.stroked) _srh_colourScanAdd(it.strokeColor, "stroke");} catch(_eScanStroke) { }
+        state.scanned++;
+      } else if(usable) {
+        state.textFrames++;
+        try {var tr = it.textRange.characterAttributes; _srh_colourScanAdd(tr.fillColor, "fill"); _srh_colourScanAdd(tr.strokeColor, "stroke");} catch(_eScanText) { }
+        state.scanned++;
+      }
+    }
+    if(++sinceCheck >= 20) {
+      sinceCheck = 0;
+      if(new Date().getTime() - started >= budget) break;
     }
   }
   var done = state.position >= state.total;
   var result = {done:done, position:state.position, total:state.total, mode:state.mode};
-  if(done) {result.colors=state.list; result.debug={totalItems:state.total, scanned:state.scanned, pathItems:state.pathItems, textFrames:state.textFrames, fallbackUsed:false}; _srhColourScanState=null;}
+  if(done) {
+    result.colors = state.list;
+    result.fingerprint = state.fingerprint;
+    result.debug = {totalItems:state.total, scanned:state.scanned, pathItems:state.pathItems, textFrames:state.textFrames, fallbackUsed:false, elapsedMs:new Date().getTime() - state.startedMs};
+    _srhColourScanState = null;
+  }
   return JSON.stringify(result);
 }
 
@@ -10281,15 +10399,33 @@ function _dim_estimateCubicLength(a0, r0, l1, a1) {
   return total;
 }
 
+// Reads each point's anchor and handles from Illustrator once. Every
+// pathPoints[i] / .anchor access is a round trip to the host, so the geometry
+// below works on plain arrays only.
+function _dim_readPathPoints(path) {
+  var pts = null;
+  try {pts = path.pathPoints;} catch(_ePts) {pts = null;}
+  if(!pts) return [];
+  var n = 0;
+  try {n = pts.length;} catch(_eLen) {n = 0;}
+  var out = [];
+  for(var i = 0; i < n; i++) {
+    try {
+      var p = pts[i];
+      if(p) out.push({anchor: p.anchor, left: p.leftDirection, right: p.rightDirection});
+    } catch(_eRead) { }
+  }
+  return out;
+}
+
 function _dim_pathToPolygonPoints(path, options) {
   if(!path) return [];
   var opts = options || {};
   var stepPt = Number(opts.stepPt);
   if(!(stepPt > 0)) stepPt = _dim_mm2pt(10);
 
-  var pts = null;
-  try {pts = path.pathPoints;} catch(_ePts) {pts = null;}
-  if(!pts || pts.length < 2) return [];
+  var pts = _dim_readPathPoints(path);
+  if(pts.length < 2) return [];
 
   var isClosed = false;
   try {isClosed = !!path.closed;} catch(_eCl) {isClosed = false;}
@@ -10300,10 +10436,9 @@ function _dim_pathToPolygonPoints(path, options) {
   for(var i = 0; i < segCount; i++) {
     var p0 = pts[i];
     var p1 = pts[(i + 1) % pts.length];
-    if(!p0 || !p1) continue;
     var a0 = p0.anchor;
-    var r0 = p0.rightDirection;
-    var l1 = p1.leftDirection;
+    var r0 = p0.right;
+    var l1 = p1.left;
     var a1 = p1.anchor;
 
     var isCurve = (_dim_dist2(a0, r0) > 0.0001) || (_dim_dist2(a1, l1) > 0.0001);
@@ -10323,17 +10458,8 @@ function _dim_pathToPolygonPoints(path, options) {
     }
   }
 
-  if(isClosed && pts.length) {
-    try {
-      var first = pts[0].anchor;
-      out.push({x: first[0], y: first[1]});
-    } catch(_eFirst) { }
-  } else if(!isClosed && pts.length) {
-    try {
-      var last = pts[pts.length - 1].anchor;
-      out.push({x: last[0], y: last[1]});
-    } catch(_eLast) { }
-  }
+  var endAnchor = isClosed ? pts[0].anchor : pts[pts.length - 1].anchor;
+  out.push({x: endAnchor[0], y: endAnchor[1]});
   return out;
 }
 
@@ -11768,6 +11894,44 @@ function _srh_letter_pointAndTangentAtDistance(points, distance) {
   return null;
 }
 
+// Same result as calling _srh_letter_pointAndTangentAtDistance for each
+// distance, but walks the polyline once. Distances must be ascending.
+function _srh_letter_samplePolyline(points, distances) {
+  var out = [];
+  if(!distances || !distances.length) return out;
+  var n = points ? points.length : 0;
+  var i = 0;
+  var segStart = 0;
+  for(var di = 0; di < distances.length; di++) {
+    var d = Number(distances[di] || 0);
+    if(!(d >= 0)) d = 0;
+    var sample = null;
+    while(n >= 2 && i < n - 1) {
+      var p0 = points[i];
+      var p1 = points[i + 1];
+      if(!p0 || !p1) {i++; continue;}
+      var dx = p1.x - p0.x;
+      var dy = p1.y - p0.y;
+      var segLen = Math.sqrt(dx * dx + dy * dy);
+      if(!(segLen > 0.0001)) {i++; continue;}
+      var remaining = d - segStart;
+      if(remaining <= segLen || i === n - 2) {
+        var t = Math.max(0, Math.min(1, remaining / segLen));
+        sample = {x: p0.x + dx * t, y: p0.y + dy * t, angle: Math.atan2(dy, dx)};
+        break;
+      }
+      segStart += segLen;
+      i++;
+    }
+    out.push(sample);
+  }
+  return out;
+}
+
+function _srh_secondsSince(startMs) {
+  return (Math.round((new Date().getTime() - startMs) / 100) / 10) + ' s';
+}
+
 function _srh_letter_polylineLength(points) {
   if(!points || points.length < 2) return 0;
   var total = 0;
@@ -11798,7 +11962,29 @@ function _srh_letter_svgFile(svgText) {
   }
 }
 
-function _srh_letter_drawModule(ledLayer, lineLayer, cx, cy, widthPt, heightPt, angleRad, strokePt, black, red, svgFile) {
+// Imports the LED SVG once, sized to the module, so each LED can duplicate it
+// instead of reading the file from disk again. The caller removes it at the end.
+function _srh_letter_makeLedTemplate(container, svgFile, widthPt, heightPt) {
+  if(!container || !svgFile) return null;
+  var tpl = null;
+  try {
+    tpl = container.groupItems.createFromFile(svgFile);
+    var sourceW = Number(tpl.width || 0);
+    var sourceH = Number(tpl.height || 0);
+    if(sourceW > 0 && sourceH > 0) tpl.resize((widthPt / sourceW) * 100, (heightPt / sourceH) * 100, true, true, true, true, 100, Transformation.CENTER);
+    return tpl;
+  } catch(_eLtpl) {
+    try {if(tpl) tpl.remove();} catch(_eLtplRm) { }
+    return null;
+  }
+}
+
+function _srh_letter_removeLedTemplate(tpl, svgFile) {
+  try {if(tpl) tpl.remove();} catch(_eLtplRm2) { }
+  try {if(svgFile && svgFile.exists) svgFile.remove();} catch(_eLtplFile) { }
+}
+
+function _srh_letter_drawModule(ledLayer, lineLayer, cx, cy, widthPt, heightPt, angleRad, strokePt, black, red, ledTemplate) {
   var cosA = Math.cos(angleRad);
   var sinA = Math.sin(angleRad);
   var hx = widthPt * 0.5;
@@ -11820,12 +12006,9 @@ function _srh_letter_drawModule(ledLayer, lineLayer, cx, cy, widthPt, heightPt, 
   pathPts.push(pathPts[0]);
 
   var rect = null;
-  if(svgFile) {
+  if(ledTemplate) {
     try {
-      rect = ledLayer.groupItems.createFromFile(svgFile);
-      var sourceW = Number(rect.width || 0);
-      var sourceH = Number(rect.height || 0);
-      if(sourceW > 0 && sourceH > 0) rect.resize((widthPt / sourceW) * 100, (heightPt / sourceH) * 100, true, true, true, true, 100, Transformation.CENTER);
+      rect = ledTemplate.duplicate(ledLayer, ElementPlacement.PLACEATBEGINNING);
       rect.position = [cx - (widthPt * 0.5), cy + (heightPt * 0.5)];
       rect.rotate(angleRad * 180 / Math.PI, true, true, true, true, Transformation.CENTER);
     } catch(_eLdmSvg) {
@@ -11881,12 +12064,12 @@ function _srh_letterRunOnSelection(doc, items, fn) {
   }
 }
 
+// Expands one item and returns what replaced it. The caller saves and restores
+// the user's selection once per run, so this only clears it afterwards.
 function _srh_letterExpandItems(doc, items) {
   if(!doc || !items) return [];
   var list = items.length ? items : [items];
   if(!list.length) return [];
-  var prevSel = null;
-  try {prevSel = doc.selection;} catch(_eLex0) {prevSel = null;}
   try {doc.selection = null;} catch(_eLex1) { }
   try {
     for(var i = 0; i < list.length; i++) {
@@ -11895,9 +12078,10 @@ function _srh_letterExpandItems(doc, items) {
     _srh_letterExpandSelection();
     var out = [];
     try {
-      if(doc.selection && doc.selection.length) {
-        for(var j = 0; j < doc.selection.length; j++) {
-          try {if(doc.selection[j]) out.push(doc.selection[j]);} catch(_eLex3) { }
+      var sel = doc.selection;
+      if(sel && sel.length) {
+        for(var j = 0; j < sel.length; j++) {
+          try {if(sel[j]) out.push(sel[j]);} catch(_eLex3) { }
         }
       }
     } catch(_eLex4) { }
@@ -11906,7 +12090,6 @@ function _srh_letterExpandItems(doc, items) {
     return [];
   } finally {
     try {doc.selection = null;} catch(_eLex6) { }
-    try {if(prevSel) doc.selection = prevSel;} catch(_eLex7) { }
   }
 }
 
@@ -11915,46 +12098,53 @@ function _srh_letterExpandSelection() {
   try {app.executeMenuCommand('expand');} catch(_eLexp1) { }
 }
 
-function _srh_letter_offsetSourceItem(sourceItem, offsetPt, tempLayer) {
-  if(!sourceItem || !tempLayer || !(offsetPt > 0)) return [];
-  _srh_letterDbg('offset source | type=' + String(sourceItem.typename || '') + ' | offsetPt=' + offsetPt);
+function _srh_letter_itemBounds(item) {
+  var b = null;
+  try {b = item.visibleBounds;} catch(_eLib0) {b = null;}
+  if(!b || b.length !== 4) {
+    try {b = item.geometricBounds;} catch(_eLib1) {b = null;}
+  }
+  return (b && b.length === 4) ? b : null;
+}
+
+// Stage 1 of an offset: duplicate the source into the temp layer and apply the
+// Offset Path effect. All items of a pass are prepared before one redraw, then
+// each is finished (expanded) with _srh_letter_finishOffset.
+function _srh_letter_prepareOffset(sourceItem, offsetPt, tempLayer) {
+  if(!sourceItem || !tempLayer || !(offsetPt > 0)) return null;
+  if(_srh_letterDebugLines) _srh_letterDbg('offset source | type=' + String(sourceItem.typename || '') + ' | offsetPt=' + offsetPt);
   var working = null;
-  var doc = null;
-  try {doc = app.activeDocument;} catch(_eLosDoc) {doc = null;}
   try {
     working = sourceItem.duplicate(tempLayer, ElementPlacement.PLACEATEND);
-    _srh_letterDbg('offset duplicate OK | type=' + String(working.typename || ''));
   } catch(_eLos0) {
-    _srh_letterDbg('offset duplicate FAILED | ' + String(_eLos0));
-    return [];
+    if(_srh_letterDebugLines) _srh_letterDbg('offset duplicate FAILED | ' + String(_eLos0));
+    return null;
   }
-  var result = {applied:false, changed:false};
+  var beforeBounds = _srh_letter_itemBounds(working);
+  var fx1 = '<LiveEffect name="Adobe Offset Path"><Dict data="R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0 R mlim 180"/></LiveEffect>';
+  var fx2 = '<LiveEffect name="Adobe Offset Path"><Dict data="R mlim 180 R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0"/></LiveEffect>';
+  var applied = false;
+  try {working.applyEffect(fx1); applied = true;} catch(_eLosFx0) {
+    try {working.applyEffect(fx2); applied = true;} catch(_eLosFx1) { }
+  }
+  return {working: working, beforeBounds: beforeBounds, applied: applied};
+}
+
+// Stage 2: expand the effect, drop results that did not change size, and
+// return the closed paths / compound paths of the offset, duplicated into the
+// temp layer.
+function _srh_letter_finishOffset(doc, prep, tempLayer) {
+  if(!prep || !prep.working) return [];
+  var working = prep.working;
   var expandedItems = [];
+  var changed = false;
   try {
-    var beforeBounds = null;
-    try {beforeBounds = working.visibleBounds;} catch(_eLosB0) {beforeBounds = null;}
-    if(!beforeBounds || beforeBounds.length !== 4) {
-      try {beforeBounds = working.geometricBounds;} catch(_eLosB1) {beforeBounds = null;}
-    }
-    var fx1 = '<LiveEffect name="Adobe Offset Path"><Dict data="R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0 R mlim 180"/></LiveEffect>';
-    var fx2 = '<LiveEffect name="Adobe Offset Path"><Dict data="R mlim 180 R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0"/></LiveEffect>';
-    var applied = false;
-    try {working.applyEffect(fx1); applied = true;} catch(_eLosFx0) {
-      try {working.applyEffect(fx2); applied = true;} catch(_eLosFx1) { }
-    }
-    if(applied && doc) {
-      try {app.redraw();} catch(_eLosRedraw) { }
-      expandedItems = _srh_letterExpandItems(doc, working);
-      _srh_letterDbg('offset expanded items=' + expandedItems.length);
-    }
+    if(prep.applied && doc) expandedItems = _srh_letterExpandItems(doc, working);
+    if(_srh_letterDebugLines) _srh_letterDbg('offset expanded items=' + expandedItems.length);
     var afterTarget = (expandedItems && expandedItems.length) ? expandedItems[0] : working;
-    var afterBounds = null;
-    try {afterBounds = afterTarget.visibleBounds;} catch(_eLosA0) {afterBounds = null;}
-    if(!afterBounds || afterBounds.length !== 4) {
-      try {afterBounds = afterTarget.geometricBounds;} catch(_eLosA1) {afterBounds = null;}
-    }
-    var changed = false;
-    if(beforeBounds && afterBounds && beforeBounds.length === 4 && afterBounds.length === 4) {
+    var beforeBounds = prep.beforeBounds;
+    var afterBounds = _srh_letter_itemBounds(afterTarget);
+    if(beforeBounds && afterBounds) {
       for(var bi = 0; bi < 4; bi++) {
         if(Math.abs(Number(beforeBounds[bi]) - Number(afterBounds[bi])) > 0.25) {
           changed = true;
@@ -11962,15 +12152,11 @@ function _srh_letter_offsetSourceItem(sourceItem, offsetPt, tempLayer) {
         }
       }
     }
-    result = {applied: applied, changed: changed};
-    _srh_letterDbg('offset local apply | applied=' + (applied ? 'yes' : 'no') + ' | changed=' + (changed ? 'yes' : 'no'));
+    if(_srh_letterDebugLines) _srh_letterDbg('offset apply | applied=' + (prep.applied ? 'yes' : 'no') + ' | changed=' + (changed ? 'yes' : 'no'));
   } catch(_eLos3) {
-    _srh_letterDbg('offset apply FAILED | ' + String(_eLos3));
-    result = {applied:false, changed:false};
+    if(_srh_letterDebugLines) _srh_letterDbg('offset apply FAILED | ' + String(_eLos3));
+    changed = false;
   }
-  var changed = false;
-  try {changed = !!(result && result.changed);} catch(_eLos4) {changed = false;}
-  _srh_letterDbg('offset result | changed=' + (changed ? 'yes' : 'no'));
   if(!changed) {
     try {if(working) working.remove();} catch(_eLos5) { }
     return [];
@@ -11993,7 +12179,7 @@ function _srh_letter_offsetSourceItem(sourceItem, offsetPt, tempLayer) {
     try {workingType = String(working.typename || '');} catch(_eLosType) {workingType = '';}
     if(workingType === 'PathItem' || workingType === 'CompoundPathItem') roots.push(working);
   }
-  _srh_letterDbg('offset roots=' + roots.length);
+  if(_srh_letterDebugLines) _srh_letterDbg('offset roots=' + roots.length);
   if(!roots.length) {
     try {if(working) working.remove();} catch(_eLos6) { }
     return [];
@@ -12006,7 +12192,7 @@ function _srh_letter_offsetSourceItem(sourceItem, offsetPt, tempLayer) {
       var dup = root.duplicate(tempLayer, ElementPlacement.PLACEATEND);
       if(dup) out.push(dup);
     } catch(_eLos7) {
-      _srh_letterDbg('offset root duplicate FAILED | ' + String(_eLos7));
+      if(_srh_letterDebugLines) _srh_letterDbg('offset root duplicate FAILED | ' + String(_eLos7));
     }
   }
   try {if(working) working.remove();} catch(_eLos8) { }
@@ -12060,6 +12246,7 @@ function _srh_letter_planPathPlacements(pathLen, minSpacing, maxSpacing, startCl
 
 function signarama_helper_addLedsToPath(jsonStr) {
   if(!app.documents.length) return 'No open document.';
+  var runStartMs = new Date().getTime();
   var doc = app.activeDocument;
   if(!doc.selection || !doc.selection.length) return 'No selection. Select one or more path items.';
 
@@ -12098,6 +12285,7 @@ function signarama_helper_addLedsToPath(jsonStr) {
   var lineLayer = _srh_getOrCreateLayer(doc, 'Letter Layout Center Lines');
   var ledRunGroup = ledLayer.groupItems.add();
   var lineRunGroup = lineLayer.groupItems.add();
+  var ledTemplate = _srh_letter_makeLedTemplate(ledRunGroup, ledSvgFile, ledWidthPt, ledHeightPt);
   var totalPlaced = 0;
   var pathsUsed = 0;
 
@@ -12110,15 +12298,16 @@ function signarama_helper_addLedsToPath(jsonStr) {
     var distances = _srh_letter_planPathPlacements(pathLen, minCenterSpacingPt, centerSpacingPt, startClearancePt, endClearancePt, isClosed);
     if(!distances.length) continue;
     pathsUsed++;
-    for(var d = 0; d < distances.length; d++) {
-      var sample = _srh_letter_pointAndTangentAtDistance(poly, distances[d]);
+    var samples = _srh_letter_samplePolyline(poly, distances);
+    for(var d = 0; d < samples.length; d++) {
+      var sample = samples[d];
       if(!sample) continue;
-      _srh_letter_drawModule(ledRunGroup, lineRunGroup, sample.x, sample.y, ledWidthPt, ledHeightPt, sample.angle + rotationRad, stroke1px, black, red, ledSvgFile);
+      _srh_letter_drawModule(ledRunGroup, lineRunGroup, sample.x, sample.y, ledWidthPt, ledHeightPt, sample.angle + rotationRad, stroke1px, black, red, ledTemplate);
       totalPlaced++;
     }
   }
 
-  try {if(ledSvgFile && ledSvgFile.exists) ledSvgFile.remove();} catch(_eLap2) { }
+  _srh_letter_removeLedTemplate(ledTemplate, ledSvgFile);
   _srh_bringLayerToFront(lineLayer);
   _srh_bringLayerToFront(ledLayer);
   if(totalPlaced < 1) {
@@ -12126,17 +12315,22 @@ function signarama_helper_addLedsToPath(jsonStr) {
     try {lineRunGroup.remove();} catch(_eLap4) { }
     return 'No LED modules were added. Check the selected paths.';
   }
-  return 'Added ' + totalPlaced + ' LEDs to ' + pathsUsed + ' selected path' + (pathsUsed === 1 ? '' : 's') + ' using ' + minCenterSpacingMm + '-' + centerSpacingMm + ' mm centers.';
+  return 'Added ' + totalPlaced + ' LEDs to ' + pathsUsed + ' selected path' + (pathsUsed === 1 ? '' : 's') + ' using ' + minCenterSpacingMm + '-' + centerSpacingMm + ' mm centers in ' + _srh_secondsSince(runStartMs) + '.';
 }
 
 function signarama_helper_drawLetterLayout(jsonStr) {
   if(!app.documents.length) return 'No open document.';
-  _srh_letterDebugLines = [];
+  var runStartMs = new Date().getTime();
   var doc = app.activeDocument;
-  if(!doc.selection || !doc.selection.length) return 'No selection. Select one or more path items.';
+  var originalSelection = null;
+  try {originalSelection = doc.selection;} catch(_eLlSel) {originalSelection = null;}
+  if(!originalSelection || !originalSelection.length) return 'No selection. Select one or more path items.';
 
   var opts = {};
   try {opts = JSON.parse(String(jsonStr));} catch(_eLl0) {opts = {};}
+  // Step-by-step logging costs a host call per line, so it only runs when the
+  // panel's "Debug log" option asks for it.
+  _srh_letterDebugLines = opts.debug ? [] : null;
 
   var ledWatt = Number(opts.ledWatt || 0);
   var ledCode = String(opts.ledCode || '');
@@ -12184,16 +12378,20 @@ function signarama_helper_drawLetterLayout(jsonStr) {
       try {tempLayer.pageItems[0].remove();} catch(_eLltClr0) {break;}
     }
   } catch(_eLltClr1) { }
-  _srh_letterDbg('temp layer ready | locked=' + (function(){try{return !!tempLayer.locked;}catch(_e){return 'n/a';}}()) + ' | visible=' + (function(){try{return !!tempLayer.visible;}catch(_e){return 'n/a';}}()));
+  if(_srh_letterDebugLines) _srh_letterDbg('temp layer ready | locked=' + (function(){try{return !!tempLayer.locked;}catch(_e){return 'n/a';}}()) + ' | visible=' + (function(){try{return !!tempLayer.visible;}catch(_e){return 'n/a';}}()));
 
   var currentItems = [];
-  for(var s = 0; s < doc.selection.length; s++) {
+  for(var s = 0; s < originalSelection.length; s++) {
     try {
-      if(doc.selection[s]) currentItems.push(doc.selection[s]);
+      if(originalSelection[s]) currentItems.push(originalSelection[s]);
     } catch(_eLlt2) { }
   }
-  _srh_letterDbg('run start | selection=' + currentItems.length);
+  if(_srh_letterDebugLines) _srh_letterDbg('run start | selection=' + currentItems.length);
   if(!currentItems.length) return 'No valid selection items to process.';
+  var ledTemplate = _srh_letter_makeLedTemplate(ledRunGroup, ledSvgFile, ledWidthPt, ledHeightPt);
+  var sampleStepPt = Math.max(_srh_mm2ptDoc(2), Math.min(centerSpacingPt / 4, _srh_mm2ptDoc(10)));
+  var labelSizePt = _srh_ptDoc(10);
+  var labelGapPt = _srh_mm2ptDoc(5);
 
   var offsets = [initialOffsetPt];
   var totalPlaced = 0;
@@ -12204,45 +12402,59 @@ function signarama_helper_drawLetterLayout(jsonStr) {
 
   while(currentItems.length && loopGuard < 500) {
     loopGuard++;
-    _srh_letterDbg('offset pass | pass=' + loopGuard + ' | items=' + currentItems.length + ' | offsetPt=' + currentOffsetPt);
+    if(_srh_letterDebugLines) _srh_letterDbg('offset pass | pass=' + loopGuard + ' | items=' + currentItems.length + ' | offsetPt=' + currentOffsetPt);
     var nextItems = [];
+    // Apply the offset effect to every item of this pass, then redraw once
+    // (instead of once per item) before expanding each one.
+    var preps = [];
+    var anyApplied = false;
     for(var ci = 0; ci < currentItems.length; ci++) {
       var sourceItem = currentItems[ci];
       if(!sourceItem) continue;
-      _srh_letterDbg('source item | idx=' + ci + ' | type=' + String(sourceItem.typename || ''));
-      var offsetItems = _srh_letter_offsetSourceItem(sourceItem, currentOffsetPt, tempLayer);
+      var prep = _srh_letter_prepareOffset(sourceItem, currentOffsetPt, tempLayer);
+      if(prep && prep.applied) anyApplied = true;
+      preps.push(prep);
       try {
         if(sourceItem.layer && sourceItem.layer === tempLayer) sourceItem.remove();
       } catch(_eLlt3) { }
-      _srh_letterDbg('offset items | idx=' + ci + ' | count=' + (offsetItems ? offsetItems.length : 0));
+    }
+    if(anyApplied) {
+      try {app.redraw();} catch(_eLltRedraw) { }
+    }
+    for(var pi = 0; pi < preps.length; pi++) {
+      var offsetItems = _srh_letter_finishOffset(doc, preps[pi], tempLayer);
+      if(_srh_letterDebugLines) _srh_letterDbg('offset items | idx=' + pi + ' | count=' + (offsetItems ? offsetItems.length : 0));
       if(!offsetItems || !offsetItems.length) continue;
 
       for(var oi = 0; oi < offsetItems.length; oi++) {
         var offsetItem = offsetItems[oi];
         if(!offsetItem) continue;
         totalOffsetPaths++;
-        _srh_letterDbg('offset item | idx=' + oi + ' | type=' + String(offsetItem.typename || ''));
+        if(_srh_letterDebugLines) _srh_letterDbg('offset item | idx=' + oi + ' | type=' + String(offsetItem.typename || ''));
 
         var placementPaths = [];
         _srh_letter_collectPlacementPaths(offsetItem, placementPaths);
-        _srh_letterDbg('placement paths=' + placementPaths.length);
+        if(_srh_letterDebugLines) _srh_letterDbg('placement paths=' + placementPaths.length);
         if(!placementPaths.length) continue;
 
         for(var pp = 0; pp < placementPaths.length; pp++) {
           var placePath = placementPaths[pp];
           if(!placePath) continue;
-          var poly = _dim_pathToPolygonPoints(placePath, {stepPt: Math.max(_srh_mm2ptDoc(2), Math.min(centerSpacingPt / 4, _srh_mm2ptDoc(10)))});
+          var poly = _dim_pathToPolygonPoints(placePath, {stepPt: sampleStepPt});
           var pathLen = _srh_letter_polylineLength(poly);
-          _srh_letterDbg('path | idx=' + pp + ' | pts=' + (poly ? poly.length : 0) + ' | len=' + pathLen);
+          if(_srh_letterDebugLines) _srh_letterDbg('path | idx=' + pp + ' | pts=' + (poly ? poly.length : 0) + ' | len=' + pathLen);
           if(!(pathLen > 0.0001)) continue;
           totalPaths++;
 
           var pathPlaced = 0;
           var groupBounds = null;
-          for(var dist = 0; dist <= pathLen + 0.0001; dist += centerSpacingPt) {
-            var sample = _srh_letter_pointAndTangentAtDistance(poly, dist);
+          var distances = [];
+          for(var dist = 0; dist <= pathLen + 0.0001; dist += centerSpacingPt) distances.push(dist);
+          var samples = _srh_letter_samplePolyline(poly, distances);
+          for(var si = 0; si < samples.length; si++) {
+            var sample = samples[si];
             if(!sample) continue;
-            _srh_letter_drawModule(ledRunGroup, lineRunGroup, sample.x, sample.y, ledWidthPt, ledHeightPt, sample.angle + rotationRad, stroke1px, black, red, ledSvgFile);
+            _srh_letter_drawModule(ledRunGroup, lineRunGroup, sample.x, sample.y, ledWidthPt, ledHeightPt, sample.angle + rotationRad, stroke1px, black, red, ledTemplate);
             pathPlaced++;
             totalPlaced++;
             if(groupBounds === null) {
@@ -12257,14 +12469,15 @@ function signarama_helper_drawLetterLayout(jsonStr) {
 
           if(groupBounds && pathPlaced > 0) {
             try {
-              var label = labelRunGroup.textFrames.pointText([(groupBounds.left + groupBounds.right) * 0.5, groupBounds.bottom - _srh_mm2ptDoc(5)]);
+              var label = labelRunGroup.textFrames.pointText([(groupBounds.left + groupBounds.right) * 0.5, groupBounds.bottom - labelGapPt]);
               label.contents = pathPlaced + ' LEDs';
-              try {label.textRange.paragraphAttributes.justification = Justification.CENTER;} catch(_eLlt4) { }
-              try {label.textRange.characterAttributes.size = _srh_ptDoc(10);} catch(_eLlt5) { }
-              try {label.textRange.characterAttributes.fillColor = black;} catch(_eLlt6) { }
+              var labelRange = label.textRange;
+              try {labelRange.paragraphAttributes.justification = Justification.CENTER;} catch(_eLlt4) { }
+              try {labelRange.characterAttributes.size = labelSizePt;} catch(_eLlt5) { }
+              try {labelRange.characterAttributes.fillColor = black;} catch(_eLlt6) { }
             } catch(_eLlt7) { }
           }
-          _srh_letterDbg('path placed=' + pathPlaced);
+          if(_srh_letterDebugLines) _srh_letterDbg('path placed=' + pathPlaced);
         }
 
         nextItems.push(offsetItem);
@@ -12277,7 +12490,10 @@ function signarama_helper_drawLetterLayout(jsonStr) {
   try {tempLayer.locked = false;} catch(_eLlt8a) { }
   try {tempLayer.visible = true;} catch(_eLlt8b) { }
   try {tempLayer.remove();} catch(_eLlt8) { }
-  try {if(ledSvgFile && ledSvgFile.exists) ledSvgFile.remove();} catch(_eLltSvgRm) { }
+  _srh_letter_removeLedTemplate(ledTemplate, ledSvgFile);
+  // Each expand cleared the selection; put the user's letters back once.
+  try {doc.selection = null;} catch(_eLltSel0) { }
+  try {doc.selection = originalSelection;} catch(_eLltSel1) { }
   // Samples already use the offset paths' document coordinates. Moving the
   // completed groups to the viewport would detach the LEDs from the letters.
   _srh_bringLayerToFront(lineLayer);
@@ -12287,7 +12503,7 @@ function signarama_helper_drawLetterLayout(jsonStr) {
   var debugText = (_srh_letterDebugLines && _srh_letterDebugLines.length) ? ('\n' + _srh_letterDebugLines.join('\n')) : '';
   _srh_letterDebugLines = null;
   if(totalPlaced < 1) return 'Letter layout created no LED modules. Check offsets and selected path items.' + debugText;
-  return 'Letter layout drawn. Offset paths: ' + totalOffsetPaths + ', Path lines: ' + totalPaths + ', LEDs: ' + totalPlaced + ', Module: ' + ledCode + ', ' + ledWatt + 'W ' + ledVoltage + 'V, Max series: ' + maxLedsInSeries + '.' + debugText;
+  return 'Letter layout drawn. Offset paths: ' + totalOffsetPaths + ', Path lines: ' + totalPaths + ', LEDs: ' + totalPlaced + ', Module: ' + ledCode + ', ' + ledWatt + 'W ' + ledVoltage + 'V, Max series: ' + maxLedsInSeries + '. Took ' + _srh_secondsSince(runStartMs) + '.' + debugText;
 }
 
 function _srh_addLightboxMeasures(doc, bounds, supportCenters, opts, lightboxId) {

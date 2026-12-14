@@ -1,0 +1,150 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const host = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'hostscript.jsx'), 'utf8');
+const main = fs.readFileSync(path.join(__dirname, '..', 'js', 'main.js'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+
+// Returns the source of a top-level hostscript function by matching braces.
+function hostFunction(name) {
+  const start = host.indexOf('function ' + name + '(');
+  assert.notEqual(start, -1, name + ' must exist');
+  let depth = 0;
+  for(let i = host.indexOf('{', start); i < host.length; i++) {
+    if(host[i] === '{') depth++;
+    else if(host[i] === '}' && --depth === 0) return host.slice(start, i + 1);
+  }
+  throw new Error('unbalanced ' + name);
+}
+
+function loadHost(names, globals) {
+  const ctx = vm.createContext(Object.assign({JSON, Math, Date, Number, String}, globals || {}));
+  vm.runInContext(names.map(hostFunction).join('\n'), ctx);
+  return ctx;
+}
+
+test('one-pass polyline sampling matches sampling each distance from the start', () => {
+  const ctx = loadHost(['_srh_letter_pointAndTangentAtDistance', '_srh_letter_samplePolyline']);
+  const points = [{x: 0, y: 0}, {x: 10, y: 0}, {x: 10, y: 0}, {x: 10, y: 5}, {x: -3, y: 9}, {x: -3, y: 9}];
+  const distances = [0, 0.5, 9.99, 10, 12, 15, 20, 28.6, 40];
+  const batch = ctx._srh_letter_samplePolyline(points, distances);
+  distances.forEach((d, i) => {
+    const single = ctx._srh_letter_pointAndTangentAtDistance(points, d);
+    assert.deepEqual(JSON.parse(JSON.stringify(batch[i])), JSON.parse(JSON.stringify(single)), 'distance ' + d);
+  });
+  assert.deepEqual(Array.from(ctx._srh_letter_samplePolyline([{x: 1, y: 1}], [0, 1])), [null, null]);
+});
+
+test('path sampling reads each path point from Illustrator only once', () => {
+  const ctx = loadHost(['_dim_dist2', '_dim_cubicPoint', '_dim_estimateCubicLength', '_dim_readPathPoints', '_dim_pathToPolygonPoints'], {
+    _dim_mm2pt: mm => mm * 72 / 25.4
+  });
+  let reads = 0;
+  const corner = (x, y) => ({anchor: [x, y], leftDirection: [x, y], rightDirection: [x, y]});
+  const raw = [corner(0, 0), corner(100, 0), corner(100, 50), corner(0, 50)];
+  const pathPoints = new Proxy(raw, {get(target, key) {
+    if(/^\d+$/.test(String(key))) reads++;
+    return target[key];
+  }});
+  const poly = ctx._dim_pathToPolygonPoints({pathPoints, closed: true}, {stepPt: 25});
+  assert.equal(reads, 4);
+  assert.equal(poly.length, 13);
+  assert.deepEqual(JSON.parse(JSON.stringify(poly[poly.length - 1])), {x: 0, y: 0});
+  assert.deepEqual(JSON.parse(JSON.stringify(poly[4])), {x: 100, y: 0});
+});
+
+function mockColourDoc() {
+  const conversions = {count: 0};
+  const visibleLayer = {typename: 'Layer', locked: false, visible: true, parent: {typename: 'Document'}};
+  const hiddenParent = {typename: 'Layer', locked: false, visible: false, parent: {typename: 'Document'}};
+  const hiddenChild = {typename: 'Layer', locked: false, visible: true, parent: hiddenParent};
+  const cmyk = (c, m, y, k) => ({typename: 'CMYKColor', cyan: c, magenta: m, yellow: y, black: k});
+  const pathItem = (fill, layer, extra) => Object.assign({typename: 'PathItem', filled: true, stroked: false, fillColor: fill, layer, locked: false, hidden: false}, extra || {});
+  const pathItems = [];
+  for(let i = 0; i < 300; i++) pathItems.push(pathItem(cmyk(0, 100, 100, 0), visibleLayer));
+  pathItems.push(pathItem(cmyk(100, 0, 0, 0), visibleLayer, {stroked: true, strokeColor: cmyk(0, 0, 0, 100)}));
+  pathItems.push(pathItem(cmyk(0, 0, 100, 0), hiddenChild));
+  pathItems.push(pathItem(cmyk(0, 50, 0, 0), visibleLayer, {hidden: true}));
+  const textFrames = [{typename: 'TextFrame', locked: false, hidden: false, layer: visibleLayer,
+    textRange: {characterAttributes: {fillColor: cmyk(0, 100, 100, 0), strokeColor: {typename: 'NoColor'}}}}];
+  const doc = {name: 'Mock.ai', documentColorSpace: 'CMYK', pathItems, textFrames, get fullName() {throw new Error('unsaved');}};
+  const globals = {
+    app: {documents: {length: 1}, activeDocument: doc, convertSampleColor(_from, values) {conversions.count++; return [255 - values[0], 255 - values[1], 255 - values[2]];}},
+    DocumentColorSpace: {RGB: 'RGB', CMYK: 'CMYK'},
+    ColorSpace: {CMYK: 'CMYK', RGB: 'RGB', GRAY: 'GRAY'},
+    ColorConvertPurpose: {defaultpurpose: 'default'},
+    _srh_round: (v, d) => Number(Number(v).toFixed(d))
+  };
+  return {globals, conversions, doc};
+}
+
+const colourScanFunctions = ['_srh_colorToCmyk', '_srh_colorToRgb', '_srh_cmykToHex', '_srh_rgbToHex', '_srh_colorKey', '_srh_rgbKey', '_srh_rgbLabel', '_srh_cmykLabel',
+  '_srh_documentColourFingerprint', 'signarama_helper_getDocumentColorFingerprint', '_srh_colourRawKey', '_srh_colourScanConvert', '_srh_colourScanAdd',
+  '_srh_colourScanLayerUsable', 'signarama_helper_beginDocumentColorScan', 'signarama_helper_stepDocumentColorScan'];
+
+test('colour scan lists each colour once, converts each distinct colour once, and skips hidden layers', () => {
+  const mock = mockColourDoc();
+  const ctx = loadHost(colourScanFunctions, mock.globals);
+  vm.runInContext('var _srhColourScanState = null;', ctx);
+  const begin = JSON.parse(ctx.signarama_helper_beginDocumentColorScan());
+  assert.equal(begin.total, 304);
+  assert.equal(begin.done, false);
+  let step;
+  do {step = JSON.parse(ctx.signarama_helper_stepDocumentColorScan(150));} while(!step.done);
+  const rows = step.colors.map(c => c.type + ' ' + c.key).sort();
+  assert.deepEqual(rows, ['fill 0,100,100,0', 'fill 100,0,0,0', 'stroke 0,0,0,100']);
+  assert.equal(mock.conversions.count, 3, 'one CMYK→hex conversion per distinct colour, not per object');
+  assert.equal(step.fingerprint, 'Mock.ai|CMYK|303|1');
+  assert.equal(ctx.signarama_helper_getDocumentColorFingerprint(), step.fingerprint);
+});
+
+test('colour scan step stops after its time budget and resumes', () => {
+  const mock = mockColourDoc();
+  const ctx = loadHost(colourScanFunctions, mock.globals);
+  let now = 0;
+  ctx.Date = class {getTime() {now += 5; return now;}};
+  vm.runInContext('var _srhColourScanState = null;', ctx);
+  ctx.signarama_helper_beginDocumentColorScan();
+  const first = JSON.parse(ctx.signarama_helper_stepDocumentColorScan(20));
+  assert.equal(first.done, false);
+  assert.ok(first.position > 0 && first.position < 304, 'stopped part-way at ' + first.position);
+  let step = first;
+  while(!step.done) step = JSON.parse(ctx.signarama_helper_stepDocumentColorScan(20));
+  assert.equal(step.position, 304);
+});
+
+test('LED artwork is imported once per run and duplicated for each LED', () => {
+  assert.equal((host.match(/createFromFile\(svgFile\)/g) || []).length, 1);
+  assert.match(hostFunction('_srh_letter_makeLedTemplate'), /createFromFile\(svgFile\)/);
+  assert.match(hostFunction('_srh_letter_drawModule'), /ledTemplate\.duplicate\(ledLayer/);
+  assert.match(hostFunction('signarama_helper_addLedsToPath'), /_srh_letter_removeLedTemplate\(ledTemplate, ledSvgFile\)/);
+  assert.match(hostFunction('signarama_helper_drawLetterLayout'), /_srh_letter_removeLedTemplate\(ledTemplate, ledSvgFile\)/);
+});
+
+test('letter layout redraws once per offset pass and only logs steps when asked', () => {
+  const layout = hostFunction('signarama_helper_drawLetterLayout');
+  assert.equal((layout.match(/app\.redraw\(\)/g) || []).length, 1);
+  assert.doesNotMatch(hostFunction('_srh_letter_prepareOffset') + hostFunction('_srh_letter_finishOffset'), /app\.redraw/);
+  assert.match(layout, /_srh_letterDebugLines = opts\.debug \? \[\] : null;/);
+  assert.match(layout, /doc\.selection = originalSelection;/);
+  const unguarded = host.split('\n').filter(line => /_srh_letterDbg\(/.test(line) && !/if\(_srh_letterDebugLines\)|function _srh_letterDbg/.test(line));
+  assert.deepEqual(unguarded, []);
+  assert.match(html, /id="letterDebugLog"/);
+  assert.match(main, /debug: !!\(\$\('letterDebugLog'\)/);
+});
+
+test('panel log appends lines instead of rewriting the whole log', () => {
+  assert.doesNotMatch(main, /textContent \+= String\(line\)/);
+  assert.match(main, /el\.appendChild\(document\.createTextNode\(String\(line\) \+ '\\n'\)\)/);
+});
+
+test('Colours tab reuses the last scan when opened and rich black only redraws', () => {
+  assert.match(main, /tabId === 'tab-colours'[\s\S]{0,80}window\.refreshColours\(\{useCache: true\}\)/);
+  assert.match(main, /signarama_helper_getDocumentColorFingerprint\(\)/);
+  assert.match(main, /refreshColours\(\{rerenderOnly: true\}\)/);
+  assert.match(main, /btnRefreshColours[\s\S]{0,80}refreshColours\(\{showToastOnComplete: true\}\)/);
+  assert.doesNotMatch(main, /Colours: row values/);
+});
