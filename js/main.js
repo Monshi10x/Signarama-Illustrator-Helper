@@ -1282,42 +1282,20 @@
         productNotes: []
       };
 
-      for(let i = 0; i < quoteLevelCalls.length; i++) {
-        const call = quoteLevelCalls[i];
-        try {
-          const quoteData = await fetchCorebridgeQuoteLevelData(call);
-          results.quoteLevel.push({
-            request: call,
-            ok: true,
-            response: quoteData
-          });
-        } catch(err) {
-          results.quoteLevel.push({
-            request: call,
-            ok: false,
-            error: (err && err.message) ? err.message : String(err)
-          });
-        }
+      // Every request starts at once; each takes ~1-1.8 s, and one after another
+      // they added up. Results keep the plan order.
+      function settle(call, fetcher) {
+        return fetcher(call).then(
+          (response) => ({request: call, ok: true, response: response}),
+          (err) => ({request: call, ok: false, error: (err && err.message) ? err.message : String(err)})
+        );
       }
-
-      for(let j = 0; j < productNotesCalls.length; j++) {
-        const call = productNotesCalls[j];
-        try {
-          const notesData = await fetchCorebridgeProductNotesAll(call);
-          results.productNotes.push({
-            request: call,
-            ok: true,
-            response: notesData
-          });
-        } catch(err) {
-          results.productNotes.push({
-            request: call,
-            ok: false,
-            error: (err && err.message) ? err.message : String(err)
-          });
-        }
-      }
-
+      const [quoteLevel, productNotes] = await Promise.all([
+        Promise.all(quoteLevelCalls.map((call) => settle(call, fetchCorebridgeQuoteLevelData))),
+        Promise.all(productNotesCalls.map((call) => settle(call, fetchCorebridgeProductNotesAll)))
+      ]);
+      results.quoteLevel = quoteLevel;
+      results.productNotes = productNotes;
       return results;
     }
     function buildCorebridgeSecondaryFetchResultsLog(results) {

@@ -1403,7 +1403,11 @@ function signarama_helper_createArtboardsFromSelection() {
  * by either dimension (scales down OR up as needed).
  * Keeps artwork live (no outlining). Workflow: scale geometry first, then scale strokes.
  */
+// The group the last signarama_helper_duplicateOutlineScaleA4 call made, so
+// Create Proof for Selected can use it without searching the whole document.
+var _srh_lastA4FitCopy = null;
 function signarama_helper_duplicateOutlineScaleA4(jsonStr) {
+  _srh_lastA4FitCopy = null;
   if(!app.documents.length) return 'No open document.';
   var doc = app.activeDocument;
   if(!doc.selection || doc.selection.length === 0) return 'No selection. Select one or more items.';
@@ -1423,6 +1427,7 @@ function signarama_helper_duplicateOutlineScaleA4(jsonStr) {
   var layer = doc.activeLayer;
   var grp = layer.groupItems.add();
   grp.name = 'SRH_A4_Fit_Copy';
+  _srh_lastA4FitCopy = grp;
 
   // Duplicate selection into group
   var sel = doc.selection;
@@ -1440,7 +1445,6 @@ function signarama_helper_duplicateOutlineScaleA4(jsonStr) {
     if(!container || !(factorScale > 0)) return 0;
     var scaled = 0;
     var minStroke = 0.01; // keep valid non-zero stroke values after heavy downscales
-    var seen = [];
     function _scaleStrokeNumber(value) {
       var n = Number(value);
       if(!(isFinite(n) && n > 0)) return null;
@@ -1474,11 +1478,9 @@ function signarama_helper_duplicateOutlineScaleA4(jsonStr) {
       } catch(_eSiCh1) { }
     }
     function _scaleItemStroke(it) {
+      // A tree walk reaches each item once; the old 'seen' list check made it
+      // quadratic in the number of items.
       if(!it) return;
-      for(var siSeen = 0; siSeen < seen.length; siSeen++) {
-        if(seen[siSeen] === it) return;
-      }
-      seen.push(it);
 
       try {
         var hasStroke = true;
@@ -6400,6 +6402,24 @@ function _srh_corebridge_startFlashing(doc, flashFieldsText) {
   return {requested: names.length, found: entries.length};
 }
 
+// Places a file with Illustrator alerts off. A file Illustrator cannot place
+// (e.g. some SVGs) otherwise opens a modal "cannot be placed" dialog that
+// stalls the whole proof until someone clicks OK. Throws on failure and
+// removes the empty placed item, so callers fall back to another format.
+function _srh_placeFileQuietly(doc, file) {
+  var placed = doc.placedItems.add();
+  var prevLevel = null;
+  try {prevLevel = app.userInteractionLevel; app.userInteractionLevel = UserInteractionLevel.DONTDISPLAYALERTS;} catch(_ePqLvl) {prevLevel = null;}
+  try {
+    placed.file = file;
+  } catch(ePlace) {
+    try {placed.remove();} catch(_ePqRm) { }
+    throw ePlace;
+  } finally {
+    if(prevLevel !== null) {try {app.userInteractionLevel = prevLevel;} catch(_ePqRestore) { } }
+  }
+  return placed;
+}
 function signarama_helper_corebridge_createProofFromData(pathText, dataJson, mappingText, flashFieldsText) {
   function _trim(v) {
     return String(v == null ? '' : v).replace(/^\s+|\s+$/g, '');
@@ -6486,8 +6506,7 @@ function signarama_helper_corebridge_createProofFromData(pathText, dataJson, map
       tmpFile.write(String(svgText == null ? '' : svgText));
       tmpFile.close();
 
-      placed = doc.placedItems.add();
-      placed.file = tmpFile;
+      placed = _srh_placeFileQuietly(doc, tmpFile);
 
       var tb = targetItem.geometricBounds; // [L,T,R,B]
       var tw = Math.abs(Number(tb[2]) - Number(tb[0]));
@@ -6521,8 +6540,7 @@ function signarama_helper_corebridge_createProofFromData(pathText, dataJson, map
       tmpFile.write(String(svgText == null ? '' : svgText));
       tmpFile.close();
 
-      placed = doc.placedItems.add();
-      placed.file = tmpFile;
+      placed = _srh_placeFileQuietly(doc, tmpFile);
 
       var activeIdx = 0;
       try {activeIdx = doc.artboards.getActiveArtboardIndex();} catch(_eAbIdx) {activeIdx = 0;}
@@ -6590,8 +6608,7 @@ function signarama_helper_corebridge_createProofFromData(pathText, dataJson, map
       tmpFile.write(binary);
       tmpFile.close();
 
-      placed = doc.placedItems.add();
-      placed.file = tmpFile;
+      placed = _srh_placeFileQuietly(doc, tmpFile);
 
       var activeIdx = 0;
       try {activeIdx = doc.artboards.getActiveArtboardIndex();} catch(_eAbIdx2) {activeIdx = 0;}
@@ -6637,8 +6654,7 @@ function signarama_helper_corebridge_createProofFromData(pathText, dataJson, map
       tmpFile.write(binary);
       tmpFile.close();
 
-      placed = doc.placedItems.add();
-      placed.file = tmpFile;
+      placed = _srh_placeFileQuietly(doc, tmpFile);
 
       var tb = targetItem.geometricBounds; // [L,T,R,B]
       var tLeft = Number(tb[0]);
@@ -7300,27 +7316,6 @@ function signarama_helper_corebridge_createProofForSelected(pathText, dataJson, 
     }
     return (b && b.length === 4) ? b : null;
   }
-  function _collectNamedItems(doc, nameText) {
-    var out = [];
-    if(!doc || !nameText) return out;
-    var items = null;
-    try {items = doc.pageItems;} catch(_eCol0) {items = null;}
-    if(!items) return out;
-    for(var i = 0; i < items.length; i++) {
-      var it = items[i];
-      var nm = '';
-      try {nm = String(it.name || '');} catch(_eCol1) {nm = '';}
-      if(nm === nameText) out.push(it);
-    }
-    return out;
-  }
-  function _containsRef(list, item) {
-    if(!list || !list.length || !item) return false;
-    for(var i = 0; i < list.length; i++) {
-      if(list[i] === item) return true;
-    }
-    return false;
-  }
   function _getTargetBounds(item) {
     if(!item) return null;
     if(item.typename === 'PathItem' || item.typename === 'CompoundPathItem') {
@@ -7445,15 +7440,12 @@ function signarama_helper_corebridge_createProofForSelected(pathText, dataJson, 
     } catch(_eA4Opts) { }
     var a4OptionsSafe = JSON.stringify(a4Options);
 
-    var beforeCopies = _collectNamedItems(sourceDoc, 'SRH_A4_Fit_Copy');
     var a4Res = signarama_helper_duplicateOutlineScaleA4(a4OptionsSafe);
     if(/^Error:/i.test(String(a4Res || '')) || /^No\b/i.test(String(a4Res || ''))) return String(a4Res || 'Error: Failed to scale selected artwork.');
 
-    var afterCopies = _collectNamedItems(sourceDoc, 'SRH_A4_Fit_Copy');
-    var scaledCopy = null;
-    for(var c = 0; c < afterCopies.length; c++) {
-      if(!_containsRef(beforeCopies, afterCopies[c])) {scaledCopy = afterCopies[c]; break;}
-    }
+    // The scaler hands back its group: finding it by name read every item in
+    // the working document twice (~2 s on 3600 objects).
+    var scaledCopy = _srh_lastA4FitCopy;
     if(!scaledCopy && sourceDoc.selection && sourceDoc.selection.length) {
       try {scaledCopy = sourceDoc.selection[0];} catch(_eSelCopy) {scaledCopy = null;}
     }

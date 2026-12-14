@@ -241,3 +241,39 @@ test('Dimensions never scans every page item for the selection, and skips no-op 
   assert.doesNotMatch(host, /selectionCount: _dim_captureSelection\(\)/, 'measures reuse the captured count');
   assert.match(host, /this\.atlas_dimensions_hasSelection = function\(\) \{[\s\S]{0,200}sel instanceof Array && sel\.length/);
 });
+
+test('Create Proof for Selected uses the scaler\'s copy instead of scanning the document', () => {
+  const scaler = hostFunction('signarama_helper_duplicateOutlineScaleA4');
+  assert.match(scaler, /_srh_lastA4FitCopy = null;/);
+  assert.match(scaler, /_srh_lastA4FitCopy = grp;/);
+  assert.doesNotMatch(scaler, /seen\.push/, 'stroke walk is not quadratic');
+  const proof = hostFunction('signarama_helper_corebridge_createProofForSelected');
+  assert.match(proof, /var scaledCopy = _srh_lastA4FitCopy;/);
+  assert.doesNotMatch(proof, /_collectNamedItems\(sourceDoc/);
+});
+
+test('QR placement never leaves an alert dialog or an empty placed item behind', () => {
+  const ctx = loadHost(['_srh_placeFileQuietly'], {UserInteractionLevel: {DONTDISPLAYALERTS: 'quiet'}});
+  const levels = [];
+  let removed = 0;
+  ctx.app = {userInteractionLevel: 'loud'};
+  const doc = {placedItems: {add() {
+    return {
+      remove() {removed++;},
+      set file(f) {levels.push(ctx.app.userInteractionLevel); if(f === 'bad.svg') throw new Error('cannot be placed');}
+    };
+  }}};
+  assert.throws(() => ctx._srh_placeFileQuietly(doc, 'bad.svg'), /cannot be placed/);
+  assert.equal(removed, 1);
+  assert.equal(ctx.app.userInteractionLevel, 'loud', 'alert level restored after a failure');
+  ctx._srh_placeFileQuietly(doc, 'good.png');
+  assert.deepEqual(levels, ['quiet', 'quiet']);
+  assert.equal(ctx.app.userInteractionLevel, 'loud');
+  assert.equal((host.match(/placed\.file = tmpFile;/g) || []).length, 0);
+});
+
+test('Corebridge follow-up requests run in parallel and keep their order', () => {
+  assert.match(main, /Promise\.all\(quoteLevelCalls\.map\(\(call\) => settle\(call, fetchCorebridgeQuoteLevelData\)\)\)/);
+  assert.match(main, /Promise\.all\(productNotesCalls\.map\(\(call\) => settle\(call, fetchCorebridgeProductNotesAll\)\)\)/);
+  assert.doesNotMatch(main, /const quoteData = await fetchCorebridgeQuoteLevelData\(call\);/);
+});
