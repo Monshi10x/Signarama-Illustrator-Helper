@@ -161,3 +161,12 @@ test('letter offsets expand single paths and never place LEDs on the un-offset o
   assert.doesNotMatch(finish, /roots\.push\(working\)/);
   assert.match(finish, /_srh_letter_shapeKey\(found\[fi\]\)/);
 });
+
+test('letter offsets work on a fill-only copy so stroke-only letters still offset', () => {
+  const prep = hostFunction('_srh_letter_prepareOffset');
+  assert.ok(prep.indexOf('_srh_letter_makeFillOnly(working)') > -1);
+  assert.ok(prep.indexOf('_srh_letter_makeFillOnly(working)') < prep.indexOf('applyEffect'));
+  const fillOnly = hostFunction('_srh_letter_makeFillOnly');
+  assert.match(fillOnly, /item\.filled = true/);
+  assert.match(fillOnly, /item\.stroked = false/);
+});

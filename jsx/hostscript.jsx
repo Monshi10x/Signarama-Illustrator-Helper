@@ -12123,6 +12123,39 @@ function _srh_letter_shapeKey(item) {
   }
 }
 
+// The Offset Path effect only moves fills. A stroke-only letter expanded to
+// its stroke outline at the original size (no offset, so no LEDs), and a
+// stroked letter also gave that outline next to the offset fill. The temp copy
+// is therefore made fill-only before the effect; the artwork is not touched.
+function _srh_letter_makeFillOnly(item) {
+  if(!item) return;
+  var tn = '';
+  try {tn = String(item.typename || '');} catch(_eLfo0) {tn = '';}
+  if(tn === 'PathItem') {
+    try {
+      if(!item.filled) {
+        var fill = new GrayColor();
+        fill.gray = 100;
+        item.fillColor = fill;
+        item.filled = true;
+      }
+    } catch(_eLfo1) { }
+    try {item.stroked = false;} catch(_eLfo2) { }
+    return;
+  }
+  var kids = null;
+  try {
+    if(tn === 'CompoundPathItem') kids = item.pathItems;
+    else if(tn === 'GroupItem') kids = item.pageItems;
+  } catch(_eLfo3) {kids = null;}
+  if(!kids) return;
+  var n = 0;
+  try {n = kids.length;} catch(_eLfo4) {n = 0;}
+  for(var i = 0; i < n; i++) {
+    try {_srh_letter_makeFillOnly(kids[i]);} catch(_eLfo5) { }
+  }
+}
+
 // Stage 1 of an offset: duplicate the source into the temp layer and apply the
 // Offset Path effect. All items of a pass are prepared before one redraw, then
 // each is finished (expanded) with _srh_letter_finishOffset.
@@ -12136,8 +12169,9 @@ function _srh_letter_prepareOffset(sourceItem, offsetPt, tempLayer) {
     if(_srh_letterDebugLines) _srh_letterDbg('offset duplicate FAILED | ' + String(_eLos0));
     return null;
   }
+  _srh_letter_makeFillOnly(working);
   var beforeBounds = _srh_letter_itemBounds(working);
-  var fx1 = '<LiveEffect name="Adobe Offset Path"><Dict data="R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0 R mlim 180"/></LiveEffect>';
+  var fx1 ='<LiveEffect name="Adobe Offset Path"><Dict data="R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0 R mlim 180"/></LiveEffect>';
   var fx2 = '<LiveEffect name="Adobe Offset Path"><Dict data="R mlim 180 R ofst ' + Number(-Math.abs(offsetPt)) + ' I jntp 0"/></LiveEffect>';
   var applied = false;
   try {working.applyEffect(fx1); applied = true;} catch(_eLosFx0) {
