@@ -1,748 +1,9 @@
 <!doctype html>
-<html>
+<html lang="en-AU">
 <head>
   <meta charset="utf-8" />
   <title>Signarama Helper</title>
-  <style>
-    :root {
-      font-family: ui-sans-serif,-apple-system,Segoe UI,Roboto,Arial;
-      color:#eee;
-      --signarama-red:#c8102e;
-    }
-    html, body { width:100%; height:100%; min-height:0; overflow:hidden; }
-    body { margin:0; background:#1f1f1f; display:flex; flex-direction:column; min-width:280px; min-height:0; height:100%; max-height:none; overflow:hidden; box-sizing:border-box; }
-    header { padding:12px; font-weight:800; border-bottom:1px solid #333; background:#121212; display:flex; align-items:center; justify-content:space-between; }
-    .brand { display:flex; align-items:center; gap:8px; }
-    .brand-logo {
-      width:24px;
-      height:24px;
-      border-radius:6px;
-      overflow:hidden;
-      border:1px solid #5a0c1c;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  4px 6px 8px rgba(0,0,0,0.45),
-                  0 0px 1px rgba(0,0,0,0.6);
-      background:var(--signarama-red);
-      flex:0 0 auto;
-    }
-    .brand-title { font-weight:800; }
-    .tabs { display:flex; gap:6px; padding:8px 10px; border-bottom:1px solid #333; background:#161616; flex-wrap:wrap; }
-    .tab {
-      position:relative;
-      appearance:none;
-      border:1px solid #333;
-      background:#202020;
-      color:#ddd;
-      border-radius:999px;
-      padding:6px 10px;
-      font-size:12px;
-      font-weight:700;
-      cursor:pointer;
-    }
-    .update-notification {
-      position:absolute;
-      top:-6px;
-      right:-5px;
-      width:10px;
-      height:10px;
-      border:2px solid #161616;
-      border-radius:50%;
-      background:#ffcc00;
-      box-shadow:0 0 5px rgba(255,204,0,.8);
-      pointer-events:none;
-    }
-    .tab.active {
-      background:var(--signarama-red);
-      border-color:#8f0d23;
-      color:#fff;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  4px 6px 8px rgba(0,0,0,0.35),
-                  0 0px 1px rgba(0,0,0,0.6);
-    }
-    .tab:focus,
-    .tab:focus-visible {
-      outline:none;
-      box-shadow:none;
-    }
-    .tab.active:focus,
-    .tab.active:focus-visible {
-      outline:none;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  4px 6px 8px rgba(0,0,0,0.35),
-                  0 0px 1px rgba(0,0,0,0.6);
-    }
-    .content { flex:1 1 0; min-height:0; max-height:none; overflow:auto; }
-    .wrap { padding:12px; display:grid; gap:10px; }
-
-    .btn {
-      width:100%;
-      display:flex; align-items:center; justify-content:space-between;
-      gap:10px;
-      background:#2a2a2a; color:#eee;
-      border:1px solid #444; border-radius:12px;
-      padding:12px 12px;
-      cursor:pointer;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  5px 8px 10px rgba(0,0,0,0.45),
-                  0 0px 1px rgba(0,0,0,0.6);
-      font-size:13px;
-      text-align:left;
-    }
-    .btn:hover { background:#242424; }
-
-    .btn.danger {
-      background:var(--signarama-red);
-      border-color:#8f0d23;
-      color:#fff;
-    }
-    .btn.danger:hover { background:#a80e28; }
-    .corebridge-proof-actions,
-    .cutfile-action-row {
-      display:grid;
-      grid-template-columns:1fr 1fr;
-      gap:8px;
-    }
-    .corebridge-proof-actions .btn,
-    .cutfile-action-row .btn { height:100%; }
-    .corebridge-lookup-tools {
-      display:grid;
-      gap:4px;
-    }
-    .corebridge-lookup-tools .fld { gap:4px; }
-    .corebridge-lookup {
-      border:1px solid #333;
-      border-radius:10px;
-      background:#101010;
-      max-height:300px;
-      overflow-x:hidden;
-      overflow-y:auto;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.08);
-    }
-    .corebridge-lookup-empty {
-      padding:8px 10px;
-      font-size:12px;
-      color:#8e8e8e;
-    }
-    .corebridge-lookup-row {
-      appearance:none;
-      width:100%;
-      border:0;
-      border-bottom:1px solid #252525;
-      background:#151515;
-      color:#eee;
-      cursor:pointer;
-      display:grid;
-      grid-template-columns:minmax(0, 1fr) minmax(0, 1fr) minmax(0, 3fr) minmax(0, 5fr);
-      gap:8px;
-      padding:8px 10px;
-      text-align:left;
-      font-size:12px;
-      box-sizing:border-box;
-      overflow-x:hidden;
-    }
-    .corebridge-lookup-row:last-child { border-bottom:0; }
-    .corebridge-lookup-row:hover, .corebridge-lookup-row:focus {
-      background:#202020;
-      outline:none;
-    }
-    .corebridge-lookup-row.selected {
-      background:#2a1118;
-      box-shadow:inset 3px 0 0 var(--signarama-red);
-    }
-    .corebridge-lookup-cell {
-      overflow:hidden;
-      text-overflow:ellipsis;
-      white-space:nowrap;
-      min-width:0;
-    }
-    .btn:active { transform: translateY(1px); }
-    .btnText { font-weight:800; }
-    .btnMeta { display:flex; align-items:center; gap:10px; }
-    .btnOpt { display:flex; align-items:center; gap:6px; font-size:12px; color:#d8d8d8; user-select:none; }
-    .btnOpt input { width:14px; height:14px; }
-    .btnQuality {
-      min-width:86px;
-      padding:4px 6px;
-      font-size:12px;
-      border-radius:8px;
-    }
-
-    .info {
-      flex:0 0 auto;
-      width:22px; height:22px;
-      display:grid; place-items:center;
-      border-radius:999px;
-      border:1px solid #555;
-      background:#121212;
-      color:#cfcfcf;
-      font-size:12px;
-      line-height:1;
-      user-select:none;
-    }
-    .info:hover { border-color:#777; color:#fff; }
-
-    .card { border:1px solid #000; border-radius:12px; background:#161616; padding:12px; box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12), 5px 8px 10px rgba(0,0,0,0.45), 0 0px 1px rgba(0,0,0,0.6); }
-    .cardHead { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }
-    .cardTitle { font-weight:800; }
-    .small { color:#aaa; font-size:12px; line-height:1.35; }
-    .chk { display:flex; align-items:center; gap:8px; font-size:13px; color:#ddd; user-select:none; }
-    .chk input { width:14px; height:14px; }
-    #log, .log { white-space:pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-                 font-size:11px; color:#cfcfcf; padding:10px; border:1px solid #333; border-radius:10px; background:#101010; height:240px; overflow:auto; }
-    .grid2 { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
-    .grid3 { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; }
-    .dim-grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; }
-    .dim-btn {
-      display:grid; place-items:center;
-      background:#2a2a2a; color:#eee;
-      border:1px solid #444; border-radius:12px;
-      padding:10px;
-      cursor:pointer;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  5px 8px 10px rgba(0,0,0,0.45),
-                  0 0px 1px rgba(0,0,0,0.6);
-      height:70px;
-    }
-    .dim-btn:hover { background:#242424; }
-    .dim-btn svg { width:50px; height:50px; }
-    .dim-selection-hint {
-      margin-top:8px;
-      text-align:center;
-    }
-    .dim-center {
-      display:grid; place-items:center;
-      color:#bbb;
-      border:1px dashed #444;
-      border-radius:12px;
-      background:#202020;
-      height:70px;
-      font-size:12px;
-    }
-    .row { display:flex; gap:10px; align-items:flex-end; }
-    .fld { display:flex; flex-direction:column; gap:4px; }
-    .fld span { font-size:12px; color:#bcbcbc; }
-    input, select {
-      background:#101010; color:#eee;
-      border:1px solid #333; border-radius:10px;
-      padding:8px 10px; font-size:13px;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.08);
-      outline:none;
-    }
-    input:focus, select:focus { border-color:#555; }
-    textarea {
-      background:#101010; color:#eee;
-      border:1px solid #333; border-radius:10px;
-      padding:8px 10px; font-size:13px;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.08);
-      outline:none; resize:vertical;
-    }
-    textarea:focus { border-color:#555; }
-    .script-list-container {
-      height:280px;
-      display:flex;
-      flex-direction:column;
-      gap:10px;
-      padding:10px;
-      background:#101010;
-      border:1px solid #333;
-      border-radius:12px;
-      box-sizing:border-box;
-    }
-    .script-search { width:100%; box-sizing:border-box; flex:0 0 auto; }
-    .script-list { display:grid; gap:8px; overflow-y:auto; min-height:0; padding-right:4px; }
-    .script-list-row { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:8px; align-items:center; }
-    .script-list-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .led-spec-dropdown { position:relative; }
-    .led-spec-dropdown summary { list-style:none; cursor:pointer; background:#101010; border:1px solid #333; border-radius:10px; padding:9px 10px; }
-    .led-spec-dropdown summary::-webkit-details-marker { display:none; }
-    .led-spec-options { position:absolute; z-index:20; left:0; right:0; max-height:260px; overflow-y:auto; padding:6px; background:#161616; border:1px solid #444; border-radius:10px; box-shadow:0 8px 18px rgba(0,0,0,.55); }
-    .led-spec-option { width:100%; display:flex; align-items:center; gap:10px; padding:8px; border:0; border-radius:8px; background:transparent; color:#eee; text-align:left; cursor:pointer; }
-    .led-spec-option:hover, .led-spec-option[aria-selected="true"] { background:#303030; }
-    .led-spec-option img, .led-spec-preview img { width:64px; height:36px; object-fit:contain; background:#fff; border-radius:5px; flex:0 0 auto; }
-    .led-spec-preview { display:flex; align-items:center; gap:12px; margin-top:10px; padding:10px; border:1px solid #333; border-radius:10px; background:#101010; }
-    #letterLedSvgOverride { width:100%; box-sizing:border-box; font-family:monospace; font-size:11px; }
-    .btn2 {
-      background:#2a2a2a; color:#eee;
-      border:1px solid #444; border-radius:12px;
-      padding:10px 12px;
-      cursor:pointer;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  5px 8px 10px rgba(0,0,0,0.45),
-                  0 0px 1px rgba(0,0,0,0.6);
-      font-size:13px; font-weight:800;
-      white-space:nowrap;
-      display:flex; align-items:center; justify-content:space-between; gap:10px;
-    }
-    .btn2:hover { background:#242424; }
-    .btn2:active { transform: translateY(1px); }
-    .artboards-wrap { margin-top:10px; border:1px solid #333; border-radius:10px; padding:8px; background:#121212; }
-    .artboards-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
-    .artboards-list { max-height:160px; overflow:auto; border:1px solid #2d2d2d; border-radius:8px; padding:6px; background:#0f0f0f; }
-    .artboards-empty { font-size:12px; color:#9e9e9e; padding:6px; }
-
-    .nest-actions {
-      display:flex;
-      gap:8px;
-      flex-wrap:wrap;
-      align-items:center;
-    }
-    .nest-actions .btn2 {
-      flex:1 1 180px;
-    }
-    .nest-status-grid {
-      display:grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap:8px;
-      margin-top:10px;
-    }
-    .nest-metric {
-      border:1px solid #333;
-      border-radius:10px;
-      background:#101010;
-      padding:10px;
-      display:grid;
-      gap:4px;
-    }
-    .nest-metric-label {
-      font-size:11px;
-      color:#9f9f9f;
-      text-transform:uppercase;
-      letter-spacing:.04em;
-    }
-    .nest-metric-value {
-      font-size:18px;
-      font-weight:800;
-      color:#f1f1f1;
-      line-height:1;
-    }
-    .nest-inline-status {
-      margin-top:10px;
-      font-size:12px;
-      color:#cfcfcf;
-    }
-    .nest-preview-shell {
-      min-height:320px;
-      border:1px solid #333;
-      border-radius:12px;
-      background:#0e0e0e;
-      overflow:auto;
-      padding:10px;
-    }
-    .nest-preview-shell svg {
-      display:block;
-      width:100%;
-      height:auto;
-      background:
-        linear-gradient(45deg, rgba(255,255,255,0.03) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.03) 75%, rgba(255,255,255,0.03)),
-        linear-gradient(45deg, rgba(255,255,255,0.03) 25%, transparent 25%, transparent 75%, rgba(255,255,255,0.03) 75%, rgba(255,255,255,0.03));
-      background-size:24px 24px;
-      background-position:0 0, 12px 12px;
-      border-radius:8px;
-    }
-    .nest-empty {
-      min-height:300px;
-      display:grid;
-      place-items:center;
-      text-align:center;
-      color:#8f8f8f;
-      font-size:13px;
-      border:1px dashed #3b3b3b;
-      border-radius:10px;
-      background:#141414;
-      padding:16px;
-      box-sizing:border-box;
-    }
-    .nest-progress {
-      margin-top:10px;
-      height:8px;
-      border-radius:999px;
-      background:#1e1e1e;
-      overflow:hidden;
-      border:1px solid #2d2d2d;
-    }
-    .nest-progress-bar {
-      height:100%;
-      width:0%;
-      background:linear-gradient(90deg, #c8102e, #f35a71);
-      transition:width .12s ease;
-    }
-    .nest-secondary {
-      font-size:12px;
-      color:#a9a9a9;
-    }
-    @media (max-width: 560px) {
-      .nest-status-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-
-    .hidden { display:none; }
-    .update-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
-    .update-actions .btn2 { flex:1 1 140px; }
-    .update-progress { width:100%; height:8px; accent-color:var(--signarama-red); }
-    .update-restart-prompt { margin-top:10px; padding:10px; border:1px solid #8f6b00; border-radius:6px; background:#332900; color:#ffe58a; font-size:12px; line-height:1.45; }
-    .update-log {
-      box-sizing:border-box;
-      width:100%;
-      min-height:132px;
-      max-height:240px;
-      margin:0;
-      padding:10px;
-      overflow:auto;
-      border:1px solid #3c3c3c;
-      border-radius:4px;
-      background:#181818;
-      color:#d8d8d8;
-      font:11px/1.5 Consolas, "Courier New", monospace;
-      white-space:pre-wrap;
-      overflow-wrap:anywhere;
-      user-select:text;
-    }
-    .update-log:empty::before { content:"No update activity yet."; color:#888; }
-    .corebridge-fetch-status {
-      display:none;
-      align-items:center;
-      gap:8px;
-      font-size:12px;
-      color:#d0d0d0;
-      margin-top:-2px;
-      margin-bottom:2px;
-    }
-    .corebridge-fetch-status.active { display:flex; }
-    .corebridge-spinner {
-      width:14px;
-      height:14px;
-      border:2px solid #555;
-      border-top-color:#ffffff;
-      border-radius:50%;
-      animation: corebridge-spin 0.8s linear infinite;
-      box-sizing:border-box;
-    }
-    @keyframes corebridge-spin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
-    #corebridgeDataDumpHost { width:100%; }
-    #corebridgeDataDumpHost .log {
-      width:100%;
-      box-sizing:border-box;
-      resize:vertical;
-    }
-    #tab-corebridge:not(.hidden) {
-      display:flex;
-      flex-direction:column;
-      height:100%;
-      min-height:0;
-      box-sizing:border-box;
-    }
-    .corebridge-primary {
-      display:grid;
-      gap:10px;
-      align-content:start;
-    }
-    .corebridge-dev-area {
-      margin-top:10px;
-      align-self:flex-end;
-      width:min(100%, 620px);
-      display:grid;
-      gap:8px;
-    }
-    .corebridge-dev-footer {
-      margin-top:auto;
-      display:flex;
-      justify-content:flex-end;
-      align-items:center;
-      padding-top:8px;
-    }
-
-    .panel-status {
-      position:relative;
-      display:flex;
-      align-items:center;
-      justify-content:flex-end;
-    }
-    .artboard-scale-chip {
-      appearance:none;
-      border:1px solid #454545;
-      background:#252525;
-      color:#9f9f9f;
-      border-radius:999px;
-      min-width:44px;
-      padding:5px 10px;
-      font-size:12px;
-      font-weight:800;
-      line-height:1;
-      cursor:default;
-      transition:background .14s ease, border-color .14s ease, color .14s ease;
-    }
-    .artboard-scale-chip:hover,
-    .artboard-scale-chip:focus-visible {
-      background:#2e2e2e;
-      border-color:#5b5b5b;
-    }
-    .artboard-scale-chip:focus-visible {
-      outline:2px solid #7d7d7d;
-      outline-offset:2px;
-    }
-    .artboard-scale-chip.large {
-      border-color:#7a5f00;
-      background:#2b2200;
-      color:#ffd35a;
-    }
-    .artboard-scale-tooltip {
-      position:absolute;
-      top:calc(100% + 8px);
-      right:0;
-      width:min(320px, calc(100vw - 24px));
-      padding:8px 10px;
-      border-radius:10px;
-      border:1px solid #3a3a3a;
-      background:#131313;
-      color:#d5d5d5;
-      font-size:12px;
-      line-height:1.35;
-      font-weight:700;
-      box-shadow:0 8px 18px rgba(0,0,0,0.35);
-      opacity:0;
-      transform:translateY(-4px);
-      pointer-events:none;
-      transition:opacity .14s ease, transform .14s ease;
-      z-index:20;
-    }
-    .panel-status:hover .artboard-scale-tooltip,
-    .panel-status:focus-within .artboard-scale-tooltip {
-      opacity:1;
-      transform:translateY(0);
-    }
-    .bleed-options-card {
-      display:flex;
-      flex-direction:column;
-      gap:8px;
-      padding:10px 12px;
-      border:1px solid #444;
-      border-radius:12px;
-      background:#202020;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  5px 8px 10px rgba(0,0,0,0.45),
-                  0 0px 1px rgba(0,0,0,0.6);
-    }
-    .theme-grid {
-      margin-top:10px;
-      display:grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap:8px;
-    }
-    .theme-grid-scroll {
-      margin-top:10px;
-      max-height:220px;
-      overflow:auto;
-      padding-right:4px;
-    }
-    .theme-tile {
-      position:relative;
-      min-height:62px;
-      border:1px solid #444;
-      border-bottom:10px solid transparent;
-      border-radius:12px;
-      cursor:pointer;
-      background:#202020;
-      padding:6px;
-      padding-bottom:20px;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.12),
-                  5px 8px 10px rgba(0,0,0,0.45),
-                  0 0px 1px rgba(0,0,0,0.6);
-    }
-    .theme-tile:hover { filter:brightness(1.06); }
-    .theme-tile:active { transform: translateY(1px); }
-    .theme-tile-inner {
-      width:100%;
-      height:100%;
-      border-radius:8px;
-      overflow:hidden;
-      border:1px solid rgba(255,255,255,0.12);
-      display:grid;
-      grid-template-columns: 1fr 1fr;
-      background:#111;
-    }
-    .theme-tile-label {
-      margin-top:8px;
-      font-size:11px;
-      font-weight:700;
-      color:#d7d7d7;
-      line-height:1.25;
-      text-align:left;
-      white-space:nowrap;
-      overflow:hidden;
-      text-overflow:ellipsis;
-    }
-    .theme-tile-delete {
-      position:absolute;
-      top:6px;
-      right:6px;
-      width:20px;
-      height:20px;
-      border-radius:999px;
-      border:1px solid #8a3030;
-      background:rgba(92,24,24,0.95);
-      color:#fff0f0;
-      font-size:12px;
-      font-weight:800;
-      line-height:1;
-      cursor:pointer;
-      display:grid;
-      place-items:center;
-      padding:0;
-    }
-    .theme-tile-delete:hover {
-      background:#7a2222;
-      border-color:#9d3a3a;
-    }
-    .theme-half { width:100%; height:100%; }
-    .theme-half + .theme-half { border-left:1px solid rgba(255,255,255,0.28); }
-    .theme-profile-row {
-      margin-top:10px;
-      display:grid;
-      grid-template-columns:minmax(0, 1fr) auto auto;
-      gap:8px;
-      align-items:center;
-    }
-    .btn2.theme-save-btn {
-      background:#154a22;
-      border-color:#27653a;
-      color:#e8ffe9;
-    }
-    .btn2.theme-save-btn:hover { background:#1b5a2b; }
-    .btn2.theme-delete-btn {
-      background:#5c1818;
-      border-color:#7d2929;
-      color:#ffe9e9;
-    }
-    .btn2.theme-delete-btn:hover { background:#6b1d1d; }
-    .btn2.theme-delete-btn:disabled,
-    .btn2.theme-save-btn:disabled {
-      opacity:.55;
-      cursor:not-allowed;
-      filter:none;
-      transform:none;
-    }
-    .dimension-colour-grid {
-      grid-template-columns:1fr 1fr;
-    }
-    .dimension-colour-field input[type="color"] {
-      width:100%;
-      min-height:42px;
-      padding:4px;
-    }
-    .origin-grid {
-      display:grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap:8px;
-    }
-    .origin-btn {
-      height:34px;
-      border:1px solid #444;
-      border-radius:10px;
-      background:#202020;
-      color:#d6d6d6;
-      cursor:pointer;
-      font-size:12px;
-      font-weight:700;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.10),
-                  4px 6px 8px rgba(0,0,0,0.35),
-                  0 0px 1px rgba(0,0,0,0.6);
-    }
-    .origin-btn:focus,
-    .origin-btn:focus-visible {
-      outline:none;
-      box-shadow: inset 0px 1px 2px rgba(255,255,255,0.10),
-                  4px 6px 8px rgba(0,0,0,0.35),
-                  0 0px 1px rgba(0,0,0,0.6);
-    }
-    .origin-btn.active {
-      border-color:#5a5a5a;
-      background:#3a3a3a;
-      color:#fff;
-    }
-    .btn2.pulse-alert {
-      animation: srh-pulse-red 0.9s ease-in-out infinite;
-      border-color:#8f0d23;
-    }
-    @keyframes srh-pulse-red {
-      0%, 100% { background:#2a2a2a; }
-      50% { background:#7a0d22; }
-    }
-    .colour-input-wrap {
-      position:relative;
-      min-width:56px;
-      flex:1 1 56px;
-      max-width:74px;
-    }
-    .colour-input-wrap input {
-      width:100%;
-      box-sizing:border-box;
-      padding-top:14px;
-      padding-bottom:6px;
-      text-align:center;
-      color:#cfcfcf;
-      -moz-appearance:textfield;
-    }
-    .colour-input-wrap input::-webkit-outer-spin-button,
-    .colour-input-wrap input::-webkit-inner-spin-button {
-      -webkit-appearance:none;
-      margin:0;
-    }
-    .colour-input-float {
-      position:absolute;
-      left:10px;
-      top:3px;
-      font-size:10px;
-      color:#9f9f9f;
-      pointer-events:none;
-      font-weight:700;
-    }
-    .colour-row-dirty {
-      border:1px solid #8f0d23;
-      border-radius:10px;
-      padding:6px;
-      animation: srh-pulse-red 0.9s ease-in-out infinite;
-    }
-    .colour-row-shell {
-      border:1px solid transparent;
-      border-radius:10px;
-      padding:6px;
-    }
-    .concept-flow {
-      margin-top:10px;
-      border:1px solid #333;
-      border-radius:10px;
-      background:#101010;
-      padding:10px;
-    }
-    .concept-flow svg {
-      width:min(100%, 380px);
-      height:auto;
-      display:block;
-      margin:0 auto;
-    }
-    .concept-flow-note {
-      margin-top:8px;
-      text-align:center;
-      color:#bbb;
-      font-size:12px;
-      line-height:1.35;
-    }
-    .preflight-steps { display:flex; flex-direction:column; gap:7px; }
-    .preflight-step { display:flex; align-items:center; gap:9px; width:100%; padding:9px 11px; border:1px solid #555; border-radius:8px; background:#3d3d3d; color:#ddd; text-align:left; }
-    .preflight-step-icon { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background:#666; color:#fff; flex:0 0 auto; font-weight:800; }
-    .preflight-step.running .preflight-step-icon { background:#b7791f; }
-    .preflight-step.complete { border-color:#27864a; background:#174d2c; color:#fff; }
-    .preflight-step.complete .preflight-step-icon { background:#2cad5d; }
-    .preflight-step.failed { border-color:#b52f38; background:#5a1d22; color:#fff; }
-    .preflight-step.failed .preflight-step-icon { background:#d63b45; }
-    .preflight-step-actions { display:flex; gap:5px; margin-left:auto; align-items:center; }
-    .preflight-step-action { padding:4px 7px; min-height:26px; font-size:11px; border-radius:6px; }
-    .preflight-step-retry { width:28px; padding:3px; font-size:17px; line-height:1; }
-  </style>
+  <link rel="stylesheet" href="css/panel.css">
 </head>
 <body>
   <header>
@@ -751,9 +12,10 @@
         <rect x="0" y="0" width="24" height="24" fill="#c8102e"/>
         <path d="M6 8c0-2 1.7-3.5 4.3-3.5h7v3h-6.6c-.9 0-1.5.3-1.5.9s.6.9 1.8 1.2l2 .5c2.8.7 4.4 1.8 4.4 4 0 2.4-2 4-5 4H6v-3h6.2c1.1 0 1.8-.4 1.8-1.1s-.7-1-2-1.4l-2.2-.6C7.5 11.4 6 10.3 6 8z" fill="#ffffff"/>
       </svg>
-      <div class="brand-title">Signarama Helper</div>
+      <div id="panelTitle" class="brand-title">Signarama Helper</div>
     </div>
     <div id="status" class="panel-status">
+      <span id="panelVersion" class="brand-version" title="Signarama Helper version"></span>
       <button id="artboardScaleButton" class="artboard-scale-chip" type="button" aria-describedby="artboardScaleTooltip">
         x1
       </button>
@@ -764,22 +26,23 @@
   </header>
 
   <div class="tabs" role="tablist" aria-label="Signarama Helper Tabs">
-    <button class="tab active" data-tab="tab-buttons" type="button">Artboards</button>
-    <button class="tab" data-tab="tab-bleeds" type="button">Bleeds</button>
-    <button class="tab" data-tab="tab-cutfiles" type="button">Router/Laser</button>
-    <button class="tab" data-tab="tab-dimensions" type="button">Dimensions</button>
-    <button class="tab" data-tab="tab-transform" type="button">Transform</button>
-    <button class="tab" data-tab="tab-fixings" type="button">Fixings</button>
-    <button class="tab" data-tab="tab-preflight" type="button">Preflight</button>
-    <button class="tab" data-tab="tab-concept" type="button">Concept</button>
-    <button class="tab" data-tab="tab-lightbox" type="button">Lightbox</button>
-    <button class="tab" data-tab="tab-led-letters" type="button">LED Letters</button>
-    <button class="tab" data-tab="tab-corebridge" type="button">Proofs</button>
-    <button class="tab" data-tab="tab-colours" type="button">Colours</button>
-    <button class="tab" data-tab="tab-nest" type="button">Nest</button>
-    <button class="tab" data-tab="tab-scripts" type="button">Scripts</button>
-    <button class="tab" data-tab="tab-updates" type="button">Updates<span id="updateNotification" class="update-notification hidden" aria-label="Update available" role="status"></span></button>
-    <button class="tab" data-tab="tab-testing" type="button">Testing</button>
+    <button class="tab active" data-tab="tab-buttons" type="button" title="Artboards"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M9 4v16M4 9h16"/></svg><span>Artboards</span></button>
+    <button class="tab" data-tab="tab-bleeds" type="button" title="Bleeds"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10"/><path d="M3 3h4M3 3v4M21 3h-4M21 3v4M3 21h4M3 21v-4M21 21h-4M21 21v-4"/></svg><span>Bleeds</span></button>
+    <button class="tab" data-tab="tab-cutfiles" type="button" title="Router/Laser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M9 3h6M10 12h4l-2 4z"/><path d="M4 20h16"/></svg><span>Router/Laser</span></button>
+    <button class="tab" data-tab="tab-dimensions" type="button" title="Dimensions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8v8M21 8v8M3 12h18M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg><span>Dimensions</span></button>
+    <button class="tab" data-tab="tab-transform" type="button" title="Transform"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg><span>Transform</span></button>
+    <button class="tab" data-tab="tab-fixings" type="button" title="Fixings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg><span>Fixings</span></button>
+    <button class="tab" data-tab="tab-preflight" type="button" title="Preflight"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v3H9z"/><path d="M9 5H5v16h14V5h-4M9 14l2 2 4-4"/></svg><span>Preflight</span></button>
+    <button class="tab" data-tab="tab-concept" type="button" title="Concept"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l13-2 2 14-15 2z"/></svg><span>Concept</span></button>
+    <button class="tab" data-tab="tab-lightbox" type="button" title="Lightbox"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="1.5"/><path d="M7 10v4M12 10v4M17 10v4"/></svg><span>Lightbox</span></button>
+    <button class="tab" data-tab="tab-led-letters" type="button" title="LED Letters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20L12 4l7 16M8 14h8"/></svg><span>LED Letters</span></button>
+    <button class="tab" data-tab="tab-corebridge" type="button" title="Proofs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg><span>Proofs</span></button>
+    <button class="tab" data-tab="tab-colours" type="button" title="Colours"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/></svg><span>Colours</span></button>
+    <button class="tab" data-tab="tab-nest" type="button" title="Nest"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M3 13h10V3M13 13v8M13 9h8"/></svg><span>Nest</span></button>
+    <div class="tabs-gap" aria-hidden="true"></div>
+    <button class="tab" data-tab="tab-scripts" type="button" title="Scripts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg><span>Scripts</span></button>
+    <button class="tab" data-tab="tab-updates" type="button" title="Updates"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14"/></svg><span>Updates</span><span id="updateNotification" class="update-notification hidden" aria-label="Update available" role="status"></span></button>
+    <button class="tab" data-tab="tab-testing" type="button" title="Testing"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6L5 19a1.5 1.5 0 0 0 1.400 2h11.200a1.5 1.5 0 0 0 1.400-2L14 9V3"/></svg><span>Testing</span></button>
   </div>
 
   <div class="content">
@@ -790,7 +53,7 @@
         <span class="btnMeta">
           <label class="btnOpt" for="fitArtboardMarginMm">
             <span>Margin (mm)</span>
-            <input id="fitArtboardMarginMm" type="number" step="0.1" value="0" style="width:68px; padding:4px 6px; font-size:12px; border-radius:8px;">
+            <input id="fitArtboardMarginMm" type="number" step="0.1" value="0">
           </label>
           <span class="info" data-tip="Fits the active artboard to the document items bounding box (no selection required). Margin expands the fitted artboard on all sides.">i</span>
         </span>
@@ -810,9 +73,9 @@
           <span class="btnText">4 point distort</span>
           <span class="info" data-tip="Click four document locations clockwise to record target corners, then select artwork to distort. Points are used in top-left, top-right, bottom-right, bottom-left order.">i</span>
         </button>
-        <div class="cardHead" style="margin-top:12px;">
+        <div class="cardHead">
           <div class="cardTitle">4 point distort workflow</div>
-          <div style="margin-left:auto;display:flex;flex-direction:column;gap:6px;align-items:flex-start;">
+          <div>
             <label class="chk" for="conceptDistortAutoOutlineStroke">
               <input id="conceptDistortAutoOutlineStroke" type="checkbox" checked>
               <span>Auto outline stroke</span>
@@ -827,7 +90,7 @@
             </label>
           </div>
         </div>
-        <div class="small" style="margin-top:6px;">Click the button, then click four locations on the Illustrator document in clockwise order. Start at the top-left corner, then top-right, bottom-right, and bottom-left. The panel prompts auto-close after 5 seconds while the workflow continues automatically.</div>
+        <div class="small">Click the button, then click four locations on the Illustrator document in clockwise order. Start at the top-left corner, then top-right, bottom-right, and bottom-left. The panel prompts auto-close after 5 seconds while the workflow continues automatically.</div>
         <div class="concept-flow" aria-label="Clockwise point selection order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left.">
           <svg viewBox="0 0 260 150" role="img" aria-labelledby="conceptFlowTitle conceptFlowDesc">
             <title id="conceptFlowTitle">Clockwise 4 point selection order</title>
@@ -865,7 +128,7 @@
     <section id="tab-bleeds" class="wrap hidden" role="tabpanel">
       <div class="card">
         <div class="cardHead">
-          <div class="cardTitle">Bleeds to Basics (Rect, Circle)</div>
+          <div class="cardTitle">Rectangles and circles</div>
           <span class="info" data-tip="All inputs are millimetres. Expands the current selection by Top/Right/Bottom/Left.">i</span>
         </div>
 
@@ -888,8 +151,8 @@
           </label>
         </div>
 
-        <div class="row" style="margin-top:10px;">
-          <label class="fld" style="flex:1;">
+        <div class="row">
+          <label class="fld">
             <span>Quick fill</span>
             <select id="bleedPreset">
               <option value="acm" selected>ACM (20mm each side)</option>
@@ -902,13 +165,10 @@
             </select>
           </label>
 
-          <button class="btn2" id="btnApplyBleed" type="button">
-            <span>Apply bleed</span>
-            <span class="info" data-tip="Expands selected items by the given amounts, handling asymmetric bleeds.">i</span>
-          </button>
+          <button class="btn2 primary" id="btnApplyBleed" type="button">Apply bleed</button>
         </div>
-        <div class="row" style="margin-top:8px; align-items:flex-start;">
-          <div class="bleed-options-card">
+        <div class="row">
+          <div class="options">
             <label class="chk">
               <input id="bleedKeepOriginal" type="checkbox" checked>
               <span>Keep original</span>
@@ -924,56 +184,36 @@
           </div>
         </div>
 
-        <div class="small" style="margin-top:8px;">
-          Note: this expands artwork bounds. Artboards expand only when "Expand artboards" is enabled.
-        </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Bleed + Cutline</div>
-          <span class="info" data-tip="Applies a true Offset Path bleed (mitre join, miter limit 180). Intended for paths/letters/shapes. All units mm.">i</span>
+          <span class="info" data-tip="Offsets the real outline of each shape. Gradients keep their colours where they are, and every shape in the selection is done in one go.">i</span>
         </div>
-
         <div class="row">
-          <label class="fld" style="flex:1;">
-            <span>Offset amount (mm)</span>
-            <input id="pathBleedAmount" type="number" step="0.1" value="10">
+          <label class="fld">
+            <span>Bleed (mm)</span>
+            <input id="pathBleedAmount" type="number" min="0" step="0.5" value="10">
           </label>
+          <button class="btn2 primary" id="btnApplyPathBleed" type="button">Add bleed</button>
         </div>
+        <div id="pathBleedStatus" class="status-line" role="status" aria-live="polite"></div>
 
-        <div class="row" style="margin-top:10px; align-items:flex-start;">
-          <div class="bleed-options-card">
-            <label class="chk">
-              <input id="pathBleedCutline" type="checkbox" checked>
-              <span>Create cutline</span>
-            </label>
-            <label class="chk">
-              <input id="pathBleedOutlineText" type="checkbox" checked>
-              <span>Outline text</span>
-            </label>
-            <label class="chk">
-              <input id="pathBleedOutlineStroke" type="checkbox" checked>
-              <span>Outline stroke</span>
-            </label>
-            <label class="chk">
-              <input id="pathBleedAutoWeld" type="checkbox" checked>
-              <span>Auto-weld</span>
-            </label>
-            <label class="chk">
-              <input id="pathBleedAutoCloseOpen" type="checkbox" checked>
-              <span>Auto close open paths</span>
-            </label>
+        <div class="part">
+          <div class="options">
+            <label class="chk"><input id="pathBleedCutline" type="checkbox" checked><span>Create cutline</span></label>
+            <label class="chk" title="Joins overlapping shapes of the same item into one cutline"><input id="pathBleedAutoWeld" type="checkbox" checked><span>Weld overlapping shapes</span></label>
+            <label class="chk"><input id="pathBleedOutlineText" type="checkbox" checked><span>Outline text</span></label>
+            <label class="chk"><input id="pathBleedOutlineStroke" type="checkbox" checked><span>Outline strokes</span></label>
+            <label class="chk"><input id="pathBleedAutoCloseOpen" type="checkbox" checked><span>Close open paths</span></label>
           </div>
-          <button class="btn2" id="btnApplyPathBleed" type="button" style="margin-left:auto;">
-            <span>Apply path bleed</span>
-            <span class="info" data-tip="Moves the target to layer 'bleed' and offsets paths. If enabled, duplicates the original to layer 'cutline' with no fill and 'Cut Contour' spot stroke.">i</span>
-          </button>
         </div>
-
-        <div class="small" style="margin-top:8px;">
-          Notes: This uses path offsetting; results depend on object type. Strokes/fills are preserved on the bleed result.
+        <div class="part row">
+          <label class="chk" title="One cut rectangle around the whole selection, outside the bleed"><input id="pathBleedWeedBorder" type="checkbox"><span>Weed border around the selection</span></label>
+          <label class="unit"><input id="pathBleedWeedOffset" type="number" min="0" step="0.5" value="3" aria-label="Weed border gap in millimetres"><span>mm outside the bleed</span></label>
         </div>
+        <div class="small">Cutlines and the weed border use the Cut Contour spot colour on the cutline layer. Your original goes to the hidden original layer. Set the bleed to 0 for a cutline or border only.</div>
       </div>
 
     </section>
@@ -981,11 +221,11 @@
     <!-- TAB: CUTFILES -->
     <section id="tab-cutfiles" class="wrap hidden" role="tabpanel">
       <div class="cutfile-action-row">
-        <button class="btn danger" id="btnMakeRouterCutfile" type="button">
+        <button class="btn primary" id="btnMakeRouterCutfile" type="button">
           <span class="btnText">Make Router Cutfile</span>
           <span class="info" data-tip="Requires a selection. Copies the selection to a new 50000 × 50000mm document, outlines text, sets cutfile fills/strokes, fits the artboard with room, and adds file/material labels.">i</span>
         </button>
-        <button class="btn danger" id="btnMakeLaserCutfile" type="button">
+        <button class="btn primary" id="btnMakeLaserCutfile" type="button">
           <span class="btnText">Make Laser Cutfile</span>
           <span class="info" data-tip="Requires a selection. Copies the selection to a new 5000 × 5000mm document, scales it to 10%, outlines text, sets cutfile fills/strokes, fits the artboard with room, and adds file/material labels.">i</span>
         </button>
@@ -1217,20 +457,20 @@
         <div id="dimSelectionHint" class="small dim-selection-hint hidden">Nothing Selected. Measure Artboards</div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Actions</div>
         </div>
         <div class="row">
           <button id="btnDimClear" class="btn2" type="button">Clear “Dimensions” Layer</button>
-          <label class="fld" style="flex:1;">
+          <label class="fld">
             <span>Scale Appearance (%)</span>
             <input type="number" id="scaleAppearance" step="10" value="100">
           </label>
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Settings</div>
         </div>
@@ -1267,7 +507,7 @@
             <span>Area Approximation Step (mm) <span class="info" data-tip="Smaller steps take longer processing time.">i</span></span>
             <input type="number" id="areaApproximationStep" step="0.1" value="10">
           </label>
-          <div class="bleed-options-card" style="grid-column:1 / -1;">
+          <div class="options" style="grid-column:1 / -1;">
             <label class="chk">
               <input type="checkbox" id="measureIncludeStroke">
               <span>Measures include stroke</span>
@@ -1288,7 +528,7 @@
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Colours</div>
         </div>
@@ -1305,21 +545,19 @@
           <select id="dimensionThemeProfileSelect" aria-label="Dimension colour profile">
             <option value="">Current colours</option>
           </select>
-          <button id="btnDimensionThemeSave" class="btn2 theme-save-btn" type="button">Save</button>
-          <button id="btnDimensionThemeDelete" class="btn2 theme-delete-btn" type="button">Delete</button>
+          <button id="btnDimensionThemeSave" class="btn2 primary" type="button">Save</button>
+          <button id="btnDimensionThemeDelete" class="btn2 danger" type="button">Delete</button>
         </div>
-        <div class="small" style="margin-top:10px;">Quick Theme Colours</div>
+        <div class="small">Quick Theme Colours</div>
         <div class="theme-grid-scroll">
           <div id="dimensionThemeGrid" class="theme-grid"></div>
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
-        <div class="cardHead">
-          <div class="cardTitle">Log</div>
-        </div>
+      <details class="card fold">
+        <summary>Log</summary>
         <div id="dimensionsLog" class="log"></div>
-      </div>
+      </details>
     </section>
 
     <!-- TAB: TRANSFORM -->
@@ -1339,7 +577,7 @@
         </label>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Make Size</div>
         </div>
@@ -1354,8 +592,8 @@
             <input id="transformHeightMm" type="text" value="" placeholder="200mm or +20 or - / *">
           </label>
         </div>
-        <div class="small" style="margin-top:8px;">Origin</div>
-        <div id="transformOriginGrid" class="origin-grid" style="margin-top:8px;">
+        <div class="small">Origin</div>
+        <div id="transformOriginGrid" class="origin-grid">
           <button type="button" class="origin-btn" data-origin="TL">Top Left</button>
           <button type="button" class="origin-btn" data-origin="TM">Top</button>
           <button type="button" class="origin-btn" data-origin="TR">Top Right</button>
@@ -1367,26 +605,26 @@
           <button type="button" class="origin-btn" data-origin="BR">Bottom Right</button>
         </div>
         <input type="hidden" id="transformOrigin" value="C">
-        <label class="chk" style="margin-top:10px;">
+        <label class="chk">
           <input id="transformExcludeStroke" type="checkbox" checked>
           <span>Exclude stroke from size</span>
         </label>
         <div id="transformArtboardsWrap" class="artboards-wrap hidden">
           <div class="artboards-head">
             <span class="small">Target artboards (panel selection)</span>
-            <button id="btnTransformRefreshArtboards" class="btn2" type="button" style="padding:6px 8px;font-size:12px;">Refresh</button>
+            <button id="btnTransformRefreshArtboards" class="btn2 compact" type="button">Refresh</button>
           </div>
           <div id="transformArtboardsList" class="artboards-list">
             <div class="artboards-empty">No artboards loaded.</div>
           </div>
           <input type="hidden" id="transformArtboardIndices" value="">
         </div>
-        <div class="row" style="margin-top:12px;">
-          <button id="btnTransformApply" class="btn2" type="button">Transform</button>
+        <div class="row">
+          <button id="btnTransformApply" class="btn2 primary" type="button">Transform</button>
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead"><div class="cardTitle">Move</div></div>
         <label class="fld">
           <span>Operation</span>
@@ -1395,12 +633,12 @@
             <option value="position">Move to position</option>
           </select>
         </label>
-        <div class="grid2" style="margin-top:8px;">
+        <div class="grid2">
           <label class="fld"><span>X (mm)</span><input id="transformMoveX" type="number" step="0.1" placeholder="0"></label>
           <label class="fld"><span>Y (mm)</span><input id="transformMoveY" type="number" step="0.1" placeholder="0"></label>
         </div>
-        <div class="small" style="margin-top:8px;">Position uses the top-left of each object or artboard. Positive Y moves downward, matching Illustrator.</div>
-        <div class="row" style="margin-top:12px;"><button id="btnTransformMove" class="btn2" type="button">Move</button></div>
+        <div class="small">Position uses the top-left of each object or artboard. Positive Y moves downward, matching Illustrator.</div>
+        <div class="row"><button id="btnTransformMove" class="btn2 primary" type="button">Move</button></div>
       </div>
     </section>
 
@@ -1421,13 +659,13 @@
             <input id="fixingInsetMm" type="number" min="0" step="0.1" value="10">
           </label>
         </div>
-        <label class="chk" style="margin-top:10px;">
+        <label class="chk">
           <input id="fixingIncludeCorners" type="checkbox" checked>
           <span>Place holes in corners</span>
         </label>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead"><div class="cardTitle">Spacing</div></div>
         <label class="fld">
           <span>Distribution</span>
@@ -1438,7 +676,7 @@
             <option value="quantity">Quantity per edge</option>
           </select>
         </label>
-        <div id="fixingSpacingValueWrap" class="grid2" style="margin-top:8px;">
+        <div id="fixingSpacingValueWrap" class="grid2">
           <label class="fld">
             <span>Spacing (mm)</span>
             <input id="fixingSpacingMm" type="number" min="0.1" step="1" value="300">
@@ -1448,16 +686,16 @@
             <input id="fixingQuantity" type="number" min="0" step="1" value="1">
           </label>
         </div>
-        <div class="small" style="margin-top:8px;">Spacing and quantity add evenly distributed holes between the corners on each edge.</div>
-        <div class="row" style="margin-top:12px;">
-          <button id="btnCreateFixingHoles" class="btn2" type="button">Create Fixing Holes</button>
+        <div class="small">Spacing and quantity add evenly distributed holes between the corners on each edge.</div>
+        <div class="row">
+          <button id="btnCreateFixingHoles" class="btn2 primary" type="button">Create Fixing Holes</button>
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
-        <div class="cardHead"><div class="cardTitle">Log</div></div>
+      <details class="card fold">
+        <summary>Log</summary>
         <div id="fixingsLog" class="log"></div>
-      </div>
+      </details>
     </section>
 
     <!-- TAB: PREFLIGHT -->
@@ -1465,16 +703,16 @@
       <div class="card">
         <div class="cardHead">
           <div><div class="cardTitle">Artwork Preflight</div><div class="small">Checks run asynchronously to keep Illustrator responsive.</div></div>
-          <button id="btnRunPreflight" class="btn2" type="button">Run Preflight</button>
+          <button id="btnRunPreflight" class="btn2 primary" type="button">Run Preflight</button>
         </div>
-        <div class="grid2" style="margin-top:10px;">
+        <div class="grid2">
           <label class="fld"><span>Cut spot colour name</span><input id="preflightCutColourName" type="text" value="CutContour"></label>
           <label class="fld"><span>Geometry tolerance (mm)</span><input id="preflightToleranceMm" type="number" min="0.001" step="0.01" value="0.02"></label>
           <label class="fld"><span>Minimum overlap (mm)</span><input id="preflightMinimumOverlapMm" type="number" min="0.01" step="0.1" value="0.1"></label>
           <label class="fld"><span>Grid cell size (mm)</span><input id="preflightGridCellMm" type="number" min="0.1" step="1" value="5"></label>
         </div>
       </div>
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="preflight-steps" id="preflightSteps">
           <div class="preflight-step" data-preflight-step="1" role="button" tabindex="0">
             <span class="preflight-step-icon">1</span><span>Double Cutlines</span>
@@ -1500,14 +738,23 @@
     <!-- TAB: COREBRIDGE -->
     <section id="tab-corebridge" class="wrap hidden" role="tabpanel">
       <div class="corebridge-primary">
-        <label class="fld" style="margin-top:10px;">
-          <span>Fetched path</span>
-          <select id="corebridgeProxyBaseUrl">
-            <option value="http://localhost:8080">http://localhost:8080</option>
-            <option value="https://signschedulerapp.ts.r.appspot.com" selected>https://signschedulerapp.ts.r.appspot.com</option>
-          </select>
-        </label>
-        <div class="grid2" style="margin-top:10px;">
+        <div class="card">
+          <label class="fld">
+            <span>Find a job</span>
+            <input id="corebridgeLookupSearch" type="text" placeholder="Customer, job number or product">
+          </label>
+          <div id="corebridgeLookup" class="corebridge-lookup" aria-label="Fetched Corebridge jobs">
+            <div class="corebridge-lookup-empty">Jobs load when this tab is opened.</div>
+          </div>
+          <div class="row">
+            <button class="btn2" id="btnCorebridgePullData" type="button">Pull Data</button>
+            <div id="corebridgeFetchStatus" class="corebridge-fetch-status" aria-live="polite">
+              <span class="corebridge-spinner" aria-hidden="true"></span>
+              <span>Loading from Corebridge…</span>
+            </div>
+            <div id="corebridgeFetchNote" class="corebridge-fetch-note small"></div>
+          </div>
+        <div class="grid2">
           <label class="fld">
             <span>Job number</span>
             <input id="corebridgeJobNumber" type="text" inputmode="numeric" placeholder="Invoice number without INV- (e.g. 19686)">
@@ -1517,31 +764,25 @@
             <input id="corebridgeItemNumber" type="text" inputmode="numeric" placeholder="Line item order (e.g. 1)">
           </label>
         </div>
-        <div class="corebridge-lookup-tools">
-          <label class="fld">
-            <span>Lookup</span>
-            <input id="corebridgeLookupSearch" type="text" placeholder="Search fetched jobs...">
-          </label>
-          <div id="corebridgeLookup" class="corebridge-lookup" aria-label="Fetched Corebridge jobs">
-            <div class="corebridge-lookup-empty">Fetched jobs will appear here.</div>
-          </div>
         </div>
-        <div class="row" style="margin-top:10px;">
-          <label class="fld" style="flex:1;">
+        <div class="card">
+        <div class="row">
+          <label class="fld">
             <span>Proof Template</span>
             <input id="corebridgeProofPath" type="text" data-template-filename="PROOF TEMPLATE - Landscape  v2.ai">
           </label>
-          <button class="btn2" id="btnCorebridgeOpenProof" type="button">open</button>
+          <button class="btn2" id="btnCorebridgeOpenProof" type="button">Open</button>
         </div>
         <div class="corebridge-proof-actions">
           <button class="btn" id="btnCorebridgeCreateProofFromData" type="button">
             <span class="btnText">Create Empty Proof</span>
             <span class="info" data-tip="Opens the proof file and applies the currently loaded data to named text frames in the opened document.">i</span>
           </button>
-          <button class="btn danger" id="btnCorebridgeCreateProofForSelected" type="button">
+          <button class="btn primary" id="btnCorebridgeCreateProofForSelected" type="button">
             <span class="btnText">Create Proof for Selected</span>
             <span class="info" data-tip="Runs Create Empty Proof, then scales selected artwork for A4 proof and places it inside 'Artwork Placement Area'.">i</span>
           </button>
+        </div>
         </div>
         <button class="btn" id="btnCopyOutlineScaleA4" type="button">
           <span class="btnText">Scale Artwork for Proof (A4)</span>
@@ -1563,30 +804,32 @@
             <span class="info" data-tip="Copy -> Scale -> Scale strokes (optional rasterize)">i</span>
           </span>
         </button>
-        <button class="btn" id="btnCorebridgePullData" type="button">
-          <span class="btnText">Pull Data</span>
-          <span class="info" data-tip="Fetches async JSON, filters by job/item number, and renders matching results below.">i</span>
-        </button>
       </div>
-      <div id="corebridgeFetchStatus" class="corebridge-fetch-status" aria-live="polite">
-        <span class="corebridge-spinner" aria-hidden="true"></span>
-        <span>Fetching Corebridge data....</span>
-      </div>
+      <details class="card fold">
+        <summary>Data source</summary>
+        <label class="fld">
+          <span>Data source</span>
+          <select id="corebridgeProxyBaseUrl">
+            <option value="http://localhost:8080">http://localhost:8080</option>
+            <option value="https://signschedulerapp.ts.r.appspot.com" selected>https://signschedulerapp.ts.r.appspot.com</option>
+          </select>
+        </label>
+      </details>
       <div class="corebridge-dev-area">
         <div id="corebridgeDevDumpWrap" class="hidden">
           <div id="corebridgeDataDumpHost"></div>
         </div>
         <label id="corebridgeProofMappingsWrap" class="fld hidden">
           <span>Proof Mappings (source -> text frame name)</span>
-          <textarea id="corebridgeProofMappings" class="log" style="height:140px;width:100%;box-sizing:border-box;">SalesPersonName -> Salesperson</textarea>
+          <textarea id="corebridgeProofMappings" class="log" style="height:140px;">SalesPersonName -> Salesperson</textarea>
         </label>
         <label id="corebridgeFlashFieldsWrap" class="fld hidden">
           <span>Fields to flash until changed (target text frame name per row)</span>
-          <textarea id="corebridgeFlashFields" class="log" style="height:90px;width:100%;box-sizing:border-box;">Salesperson</textarea>
+          <textarea id="corebridgeFlashFields" class="log" style="height:90px;">Salesperson</textarea>
         </label>
         <label id="corebridgeDerivedMappingsWrap" class="fld hidden">
           <span>Derived Mappings (preview only, not saved)</span>
-          <textarea data-corebridge-derived-mappings class="log" style="height:140px;width:100%;box-sizing:border-box;" readonly></textarea>
+          <textarea data-corebridge-derived-mappings class="log" style="height:140px;" readonly></textarea>
         </label>
       </div>
       <div class="corebridge-dev-footer">
@@ -1627,48 +870,43 @@
           <label class="fld">
             <span>Number of supports</span>
             <input type="number" id="lightboxSupportCount" step="1" value="2">
-            <span id="lightboxSupportSpacingInfo" class="small" style="display:block; margin-top:4px; color:#9a9a9a;">Support spacing: -</span>
+            <span id="lightboxSupportSpacingInfo" class="small">Support spacing: -</span>
           </label>
           <label class="fld">
             <span>LED panel offset (mm)</span>
             <input type="number" id="lightboxLedOffsetMm" step="1" value="4">
           </label>
         </div>
-        <div class="row" style="margin-top:10px; align-items:center;">
+        <div class="row">
           <label class="chk">
             <input id="lightboxAddMeasures" type="checkbox" checked>
             <span>Add measures</span>
           </label>
         </div>
-        <div class="row" style="margin-top:6px; align-items:center;">
+        <div class="row">
           <label class="chk">
             <input id="lightboxUpdateMeasuresLive" type="checkbox">
             <span>Update measures live</span>
           </label>
         </div>
-        <div class="row" style="margin-top:10px;">
+        <div class="row">
           <button id="btnCreateLightbox" class="btn2" type="button">Create lightbox</button>
-          <button id="btnCreateLightboxWithLedPanel" class="btn2" type="button">Create lightbox + LED panel</button>
+          <button id="btnCreateLightboxWithLedPanel" class="btn2 primary" type="button">Create lightbox + LED panel</button>
         </div>
       </div>
 
-        <div class="card" style="margin-top:12px;">
+        <div class="card">
           <div class="cardHead">
             <div class="cardTitle">LED Layout</div>
             <span class="info" data-tip="Draws LED modules based on the Lightbox width/height and depth, or the current selection bounds.">i</span>
           </div>
-          <div class="row" style="margin-bottom:10px; align-items:flex-end; gap:12px;">
-            <div style="border:1px solid #333; border-radius:10px; padding:10px; background:#101010; display:flex; align-items:center; gap:10px;">
-              <div id="ledDepiction" style="width:140px;height:70px;display:grid;place-items:center;border:1px dashed #444;border-radius:8px;background:#151515;position:relative;">
-                <div id="ledDepictionRect" style="width:90px;height:26px;border:1px solid #ddd;position:relative;">
-                  <div id="ledDepictionLine" style="position:absolute;left:0;right:0;top:50%;height:1px;background:#ff3b3b;"></div>
-                </div>
-              </div>
-              <div style="font-size:12px;color:#bcbcbc;">
-                <div id="ledDepictionText">LED 66mm × 13mm</div>
-                <div style="color:#888;">Width × Height</div>
+          <div class="led-depiction">
+            <div id="ledDepiction" class="led-depiction-stage">
+              <div id="ledDepictionRect" style="width:90px;height:26px;border:1px solid #ddd;position:relative;">
+                <div id="ledDepictionLine" style="position:absolute;left:0;right:0;top:50%;height:1px;background:#ff3b3b;"></div>
               </div>
             </div>
+            <div><div id="ledDepictionText">LED 66mm × 13mm</div><div class="small">Width × Height</div></div>
           </div>
           <div class="grid2">
             <label class="fld">
@@ -1683,7 +921,7 @@
               <span>Max LEDs in Series</span>
               <input type="number" id="ledMaxInSeries" step="1" value="50">
             </label>
-            <label class="chk" style="align-items:center; gap:8px; margin-top:6px;">
+            <label class="chk">
               <input type="checkbox" id="ledFlip">
               <span>Flip LED</span>
             </label>
@@ -1716,10 +954,10 @@
             <input type="number" id="ledAllowanceHmm" step="1" value="0">
           </label>
         </div>
-        <div class="row" style="margin-top:10px;">
-          <button id="btnDrawLEDs" class="btn2" type="button">Draw LED Layout</button>
+        <div class="row">
+          <button id="btnDrawLEDs" class="btn2 primary" type="button">Draw LED Layout</button>
         </div>
-      <div class="small" style="margin-top:8px;">
+      <div class="small">
           Note: uses Lightbox Width/Height/Depth if no selection is active.
         </div>
       </div>
@@ -1747,8 +985,8 @@
             <div id="letterLedSpecMeta" class="small"></div>
           </div>
         </div>
-        <button id="btnAddSelectionLedSpec" class="btn2" type="button" style="margin-top:10px;">Add Current Selection to LED Library</button>
-        <div class="grid2" style="margin-top:12px;">
+        <button id="btnAddSelectionLedSpec" class="btn2" type="button">Add Current Selection to LED Library</button>
+        <div class="grid2">
           <label class="fld"><span>LED Code</span><input type="text" id="letterLedCode" value=""></label>
           <label class="fld"><span>LED Voltage</span><input type="number" id="letterLedVoltage" step="0.1" value="12"></label>
           <label class="fld"><span>LED Watt</span><input type="number" id="letterLedWatt" step="0.01" value="1.5"></label>
@@ -1763,20 +1001,20 @@
           <label class="fld"><span>Initial Offset (mm)</span><input type="number" id="letterInitialOffsetMm" step="0.1" value="20"></label>
           <label class="fld"><span>Subsequent Offset (mm)</span><input type="number" id="letterSubsequentOffsetMm" step="0.1" value="20"></label>
         </div>
-        <label class="fld" style="margin-top:12px;">
+        <label class="fld">
           <span>LED SVG override</span>
           <textarea id="letterLedSvgOverride" rows="6" spellcheck="false" placeholder="SVG from the selected specification"></textarea>
         </label>
-        <div class="small" style="margin-top:6px;">The SVG is loaded from <code>data/led-specs.json</code>. Edit it here to override the artwork for this run.</div>
-        <label class="chk" style="margin-top:10px;">
+        <div class="small">The SVG is loaded from <code>data/led-specs.json</code>. Edit it here to override the artwork for this run.</div>
+        <label class="chk">
           <input id="letterDebugLog" type="checkbox">
           <span>Debug log (slower: writes every step of Create Letter Layout to the log)</span>
         </label>
-        <div class="row" style="margin-top:10px;">
+        <div class="row">
           <button id="btnAddLedsToPath" class="btn2" type="button">Add LEDs to Path</button>
-          <button id="btnCreateLetterLayout" class="btn2" type="button">Create Letter Layout</button>
+          <button id="btnCreateLetterLayout" class="btn2 primary" type="button">Create Letter Layout</button>
         </div>
-        <div class="small" style="margin-top:8px;">Path placement distributes LEDs evenly between the minimum and maximum centers. Auto clearance keeps half an LED inside each open-path end.</div>
+        <div class="small">Path placement distributes LEDs evenly between the minimum and maximum centers. Auto clearance keeps half an LED inside each open-path end.</div>
       </div>
     </section>
 
@@ -1785,12 +1023,11 @@
       <div class="card">
         <div class="cardHead">
           <div>
-            <div class="cardTitle">Pre-defined scripts</div>
-            <div class="small">Scripts stored in the extension's jsx/scripts folder.</div>
+            <div class="cardTitle">Saved scripts</div>
           </div>
           <button id="btnRefreshScripts" class="btn2" type="button">Refresh</button>
         </div>
-        <div class="script-list-container">
+        <div>
           <input id="predefinedScriptsSearch" class="script-search" type="search" placeholder="Search scripts..." aria-label="Search pre-defined scripts" autocomplete="off">
           <div id="predefinedScriptsList" class="script-list">
             <div class="small">Open this tab to load scripts.</div>
@@ -1800,7 +1037,7 @@
       <div class="card">
         <div class="cardHead"><div class="cardTitle">Run a script file</div></div>
         <div class="small">Choose an Illustrator JSX or JavaScript file from your computer.</div>
-        <button id="btnRunScriptFile" class="btn" type="button" style="margin-top:10px;">
+        <button id="btnRunScriptFile" class="btn" type="button">
           <span class="btnText">Select and run .jsx or .js file</span>
           <span class="info" data-tip="Opens a file picker and executes the selected script in Illustrator.">i</span>
         </button>
@@ -1809,15 +1046,57 @@
         <div class="cardHead"><div class="cardTitle">Run pasted code</div></div>
         <label class="fld">
           <span>ExtendScript / JavaScript code</span>
-          <textarea id="scriptCode" style="height:220px;width:100%;box-sizing:border-box;" placeholder="// Paste Illustrator JSX or JavaScript here"></textarea>
+          <textarea id="scriptCode" style="height:220px;" placeholder="// Paste Illustrator JSX or JavaScript here"></textarea>
         </label>
-        <button id="btnRunScriptCode" class="btn danger" type="button" style="margin-top:10px;">
+        <button id="btnRunScriptCode" class="btn primary" type="button">
           <span class="btnText">Run code</span>
           <span class="info" data-tip="Executes the pasted code directly in Illustrator.">i</span>
         </button>
       </div>
+      <div id="publishCard" class="card">
+        <div class="cardHead">
+          <div class="cardTitle">Publish a script</div>
+          <button id="btnPublishSetup" class="link small" type="button">Set up this computer</button>
+        </div>
+        <div id="publishForm">
+          <div class="small">Sends the script to GitHub. Everyone gets it in Saved scripts with their next update.</div>
+          <div class="options">
+            <label class="chk"><input type="radio" name="publishSource" value="code" checked><span>The code pasted above</span></label>
+            <label class="chk"><input type="radio" name="publishSource" value="file"><span>A script file</span></label>
+          </div>
+          <div id="publishFileRow" class="row hidden">
+            <button id="btnPublishChoose" class="btn2" type="button">Choose file</button>
+            <span id="publishFileName" class="small">No file chosen</span>
+            <input id="publishFile" class="hidden" type="file" accept=".jsx,.js" data-not-saved tabindex="-1">
+          </div>
+          <div class="publish-foot">
+            <label class="fld"><span>Script name</span><input id="publishName" type="text" data-not-saved placeholder="Fit Artboards.jsx" autocomplete="off"></label>
+            <label class="fld"><span>Password</span><input id="publishPassword" type="password" data-not-saved autocomplete="off"></label>
+            <button id="btnPublishScript" class="btn2 primary" type="button">Publish to everyone</button>
+          </div>
+        </div>
+        <div id="publishSetup" class="hidden">
+          <ol class="steps">
+            <li><a id="publishKeyLink" href="#">Create a key on GitHub</a>, signed in as the repository owner.</li>
+            <li>Under Repository access, pick only Signarama-Illustrator-Helper.</li>
+            <li>Under Permissions, set Contents to Read and write.</li>
+            <li>Generate it, then paste it here with a password of your choice.</li>
+          </ol>
+          <div class="grid2">
+            <label class="fld" style="grid-column:1 / -1;"><span>GitHub key</span><input id="publishToken" type="password" data-not-saved autocomplete="off" placeholder="github_pat_…"></label>
+            <label class="fld"><span>Password (8 characters or more)</span><input id="publishNewPassword" type="password" data-not-saved autocomplete="off"></label>
+            <label class="fld"><span>Password again</span><input id="publishNewPassword2" type="password" data-not-saved autocomplete="off"></label>
+          </div>
+          <div class="row">
+            <button id="btnPublishSave" class="btn2 primary" type="button">Save on this computer</button>
+            <button id="btnPublishCancelSetup" class="btn2 hidden" type="button">Cancel</button>
+          </div>
+          <div class="small">The key is locked with your password and stays on this computer.</div>
+        </div>
+        <div id="publishStatus" class="status-line" role="status" aria-live="polite"></div>
+      </div>
       <div class="card">
-        <div class="cardHead"><div class="cardTitle">Script output</div><button id="btnClearScriptLog" class="btn2" type="button">Clear</button></div>
+        <div class="cardHead"><div class="cardTitle">Output</div><button id="btnClearScriptLog" class="btn2 compact" type="button">Clear</button></div>
         <div id="scriptsLog" class="log" role="log" aria-live="polite"></div>
       </div>
     </section>
@@ -1829,31 +1108,31 @@
           <div class="cardTitle">Document Colours</div>
           <span class="info" data-tip="Lists unique vector colours. Change a picker to update items using the previous colour.">i</span>
         </div>
-        <div id="coloursScanProgressWrap" class="hidden" style="margin-bottom:10px;">
+        <div id="coloursScanProgressWrap" class="hidden">
           <div id="coloursScanProgressText" class="small">Scanning objects: 0 / 0</div>
           <progress id="coloursScanProgress" class="update-progress" max="1" value="0"></progress>
         </div>
-        <div id="coloursList" class="wrap" style="padding:0;"></div>
-        <div class="row" style="margin-top:10px;">
+        <div id="coloursList" ></div>
+        <div class="row">
           <button id="btnRefreshColours" class="btn2" type="button">Refresh Colours</button>
-          <button id="btnApplyColours" class="btn2" type="button">Apply</button>
+          <button id="btnApplyColours" class="btn2 primary" type="button">Apply</button>
         </div>
-        <div id="coloursCount" class="small" style="margin-top:8px;">Document colours: 0</div>
-        <div id="colourModeBanner" style="display:none; margin-top:12px; padding:8px 10px; border-radius:8px; background:#b00020; color:#fff; font-size:12px; font-weight:600;">
+        <div id="coloursCount" class="small">Document colours: 0</div>
+        <div id="colourModeBanner" class="banner" style="display:none;">
           Current document colour mode is RGB
         </div>
-        <div style="margin-top:12px;">
+        <div>
           <button id="btnColourSettings" class="btn2" type="button" aria-expanded="false" aria-controls="colourSettingsPanel">Colour Settings</button>
         </div>
-        <div id="colourSettingsPanel" class="hidden" style="margin-top:10px; padding:10px; border:1px solid #333; border-radius:8px; background:#151515;">
-          <div class="small" style="margin-bottom:8px;">Rich black target (CMYK)</div>
+        <div id="colourSettingsPanel" class="part hidden">
+          <div class="small">Rich black target (CMYK)</div>
           <div class="grid2">
             <label class="fld">Cyan<input id="richBlackC" type="number" min="0" max="100" step="0.1" value="60"></label>
             <label class="fld">Magenta<input id="richBlackM" type="number" min="0" max="100" step="0.1" value="60"></label>
             <label class="fld">Yellow<input id="richBlackY" type="number" min="0" max="100" step="0.1" value="60"></label>
             <label class="fld">Black<input id="richBlackK" type="number" min="0" max="100" step="0.1" value="100"></label>
           </div>
-          <div class="small" style="margin-top:8px;">Used by the rich-black warning and fix button.</div>
+          <div class="small">Used by the rich-black warning and fix button.</div>
         </div>
       </div>
     </section>
@@ -1867,23 +1146,23 @@
         </div>
         <div class="small">Load the parts from Illustrator first. The nesting sheet can be entered manually or pulled from the bounds of a different Illustrator selection.</div>
 
-        <div style="margin-top:12px; padding:12px; border:1px solid rgba(255,255,255,0.08); border-radius:12px; background:rgba(255,255,255,0.02);">
-          <div style="display:flex; align-items:center; gap:10px; color:#86b7ff; font-weight:700;">
-            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:rgba(74, 144, 226, 0.24); border:1px solid rgba(134, 183, 255, 0.45); color:#9bc6ff; font-size:12px;">1</span>
+        <div class="part">
+          <div class="part-title">
+            <b>1</b>
             <span>Load Parts From Selection</span>
           </div>
-          <div class="nest-actions" style="margin-top:12px;">
+          <div class="nest-actions">
             <button id="btnNestLoadParts" class="btn2" type="button">Load Parts From Selection</button>
           </div>
           <div id="nestPartsSummary" class="nest-inline-status">No parts loaded.</div>
         </div>
 
-        <div style="margin-top:12px; padding:12px; border:1px solid rgba(255,255,255,0.08); border-radius:12px; background:rgba(255,255,255,0.02);">
-          <div style="display:flex; align-items:center; gap:10px; color:#86b7ff; font-weight:700;">
-            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:rgba(74, 144, 226, 0.24); border:1px solid rgba(134, 183, 255, 0.45); color:#9bc6ff; font-size:12px;">2</span>
+        <div class="part">
+          <div class="part-title">
+            <b>2</b>
             <span>Select Sheet Size Source</span>
           </div>
-          <div class="grid2" style="margin-top:12px;">
+          <div class="grid2">
             <label class="fld">
               <span>Sheet size source</span>
               <select id="nestSizeMode">
@@ -1894,7 +1173,7 @@
             </label>
           </div>
 
-          <div id="nestManualSizeFields" class="grid2" style="margin-top:10px;">
+          <div id="nestManualSizeFields" class="grid2">
             <label class="fld">
               <span>Sheet width (mm)</span>
               <input id="nestBinWidthMm" type="number" step="0.1" value="2440">
@@ -1905,22 +1184,22 @@
             </label>
           </div>
 
-          <div id="nestSelectionSizeFields" class="hidden" style="margin-top:10px;">
+          <div id="nestSelectionSizeFields" class="hidden">
             <div id="nestSelectionSizeSummary" class="nest-inline-status">Current selection bounds will be read when nesting starts.</div>
           </div>
 
-          <div id="nestSelectionShapeFields" class="hidden" style="margin-top:10px;">
+          <div id="nestSelectionShapeFields" class="hidden">
             <div id="nestSelectionShapeSummary" class="nest-inline-status">Current selection shape will be read when nesting starts.</div>
           </div>
         </div>
 
-        <div style="margin-top:12px; padding:12px; border:1px solid rgba(255,255,255,0.08); border-radius:12px; background:rgba(255,255,255,0.02);">
-          <div style="display:flex; align-items:center; gap:10px; color:#86b7ff; font-weight:700;">
-            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:rgba(74, 144, 226, 0.24); border:1px solid rgba(134, 183, 255, 0.45); color:#9bc6ff; font-size:12px;">3</span>
+        <div class="part">
+          <div class="part-title">
+            <b>3</b>
             <span>Start Nest</span>
           </div>
-          <div class="nest-actions" style="margin-top:12px;">
-            <button id="btnNestStart" class="btn2" type="button">Start Nest</button>
+          <div class="nest-actions">
+            <button id="btnNestStart" class="btn2 primary" type="button">Start Nest</button>
             <button id="btnNestStop" class="btn2" type="button" disabled>Stop</button>
             <button id="btnNestClear" class="btn2" type="button">Clear Result</button>
           </div>
@@ -1945,28 +1224,28 @@
             </div>
             <div class="nest-metric">
               <div class="nest-metric-label">Sheet</div>
-              <div id="nestSheetSize" class="nest-metric-value" style="font-size:14px;">-</div>
+              <div id="nestSheetSize" class="nest-metric-value">-</div>
             </div>
           </div>
         </div>
 
-        <div style="margin-top:12px; padding:12px; border:1px solid rgba(255,255,255,0.08); border-radius:12px; background:rgba(255,255,255,0.02);">
-          <div style="display:flex; align-items:center; gap:10px; color:#86b7ff; font-weight:700;">
-            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:rgba(74, 144, 226, 0.24); border:1px solid rgba(134, 183, 255, 0.45); color:#9bc6ff; font-size:12px;">4</span>
+        <div class="part">
+          <div class="part-title">
+            <b>4</b>
             <span>Place Result In Illustrator</span>
           </div>
-          <div class="nest-actions" style="margin-top:12px;">
-            <button id="btnNestPlaceResult" class="btn2" type="button" disabled>Place Result In Illustrator</button>
+          <div class="nest-actions">
+            <button id="btnNestPlaceResult" class="btn2 primary" type="button" disabled>Place Result In Illustrator</button>
           </div>
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
+      <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Settings</div>
         </div>
 
-        <div class="grid2" style="margin-top:12px;">
+        <div class="grid2">
           <label class="fld">
             <span>Spacing (mm)</span>
             <input id="nestSpacingMm" type="number" step="0.1" value="5">
@@ -1974,7 +1253,7 @@
         </div>
 
 
-        <div class="grid2" style="margin-top:10px;">
+        <div class="grid2">
           <label class="fld">
             <span>Rotations</span>
             <input id="nestRotations" type="number" step="1" min="1" value="4">
@@ -1993,7 +1272,7 @@
           </label>
         </div>
 
-        <div class="row" style="margin-top:10px; align-items:center;">
+        <div class="row">
           <label class="chk">
             <input id="nestUseHoles" type="checkbox">
             <span>Part in part</span>
@@ -2005,44 +1284,38 @@
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px;">
-        <div class="cardHead">
-          <div class="cardTitle">Log</div>
-        </div>
+      <details class="card fold">
+        <summary>Log</summary>
         <div id="nestLog" class="log"></div>
-      </div>
+      </details>
     </section>
 
 
     <!-- TAB: UPDATES -->
     <section id="tab-updates" class="wrap hidden" role="tabpanel">
-      <div class="card">
-        <div class="cardHead"><div class="cardTitle">Plugin updates</div><div id="updateVersions" class="small">Installed 1.0.0</div></div>
-        <div id="updateStatus" class="small" role="status" aria-live="polite">Updates have not been checked yet.</div>
-        <progress id="updateProgress" class="update-progress hidden" max="100" value="0"></progress>
-        <div id="updateDetails" class="small hidden" style="margin-top:10px;"></div>
-        <div id="updateRestartPrompt" class="update-restart-prompt hidden" role="alert"></div>
-        <div class="update-actions">
-          <button id="btnCheckUpdates" class="btn2" type="button">Check for Updates</button>
-          <button id="btnUpdateNow" class="btn2 hidden" type="button">Update Now</button>
-          <button id="btnUpdateLater" class="btn2 hidden" type="button">Remind Me Later</button>
-          <button id="btnSkipUpdate" class="btn2 hidden" type="button">Skip This Version</button>
-          <button id="btnInstallUpdate" class="btn2 hidden" type="button">Install After Saving</button>
+      <div id="updateCard" class="card">
+        <div class="update-main">
+          <div role="status" aria-live="polite">
+            <div id="updateTitle" class="update-title">Updates</div>
+            <div id="updateStatus" class="update-text">Checking happens on its own when Illustrator opens.</div>
+          </div>
+          <button id="btnUpdate" class="btn2" type="button">Check for updates</button>
+        </div>
+        <progress id="updateProgress" class="hidden" max="100" value="0"></progress>
+        <div class="update-foot">
+          <span id="updateVersions"></span>
+          <a id="updateNotes" class="hidden" href="#">What’s new</a>
         </div>
       </div>
-      <div class="card">
-        <div class="cardHead"><div class="cardTitle">Update preferences</div></div>
-        <label class="chk"><input id="automaticUpdatesEnabled" type="checkbox" checked><span>Check automatically when Illustrator opens</span></label>
-        <label class="fld" style="margin-top:10px;"><span>Channel</span><select id="updateChannel"><option value="stable">Stable</option><option value="beta">Beta (experimental)</option></select></label>
-        <div class="small" style="margin-top:10px;">Updates are downloaded only from the project's GitHub Releases and are SHA-256 verified before installation.</div>
-      </div>
-      <div class="card">
-        <div class="cardHead">
-          <div><div class="cardTitle">Developer log</div><div class="small">Live update actions and error details for troubleshooting.</div></div>
-          <button id="btnClearUpdateLog" class="btn2" type="button">Clear</button>
+      <details class="card fold">
+        <summary>Options and log</summary>
+        <div>
+          <label class="chk"><input id="automaticUpdatesEnabled" type="checkbox" checked><span>Check when Illustrator opens</span></label>
+          <label class="fld"><span>Versions to offer</span><select id="updateChannel"><option value="stable">Finished versions</option><option value="beta">Test versions too</option></select></label>
+          <div class="cardHead part"><span class="small">Log, for troubleshooting</span><button id="btnClearUpdateLog" class="btn2 compact" type="button">Clear</button></div>
+          <pre id="updateDevLog" class="update-log" role="log"></pre>
         </div>
-        <pre id="updateDevLog" class="update-log" role="log" aria-live="polite" aria-relevant="additions"></pre>
-      </div>
+      </details>
     </section>
 
     <!-- TAB: TESTING -->
@@ -2050,9 +1323,9 @@
       <div class="card">
         <div class="cardHead">
           <div class="cardTitle">Console</div>
-          <button class="tab" id="btnSetGrad1090" type="button" style="border-radius:10px;">Set Grad 10/90</button>
-          <button class="tab" id="btnDebugGrad1090" type="button" style="border-radius:10px;">Debug Grad 10/90</button>
-          <button class="tab" id="btnClearLog" type="button" style="border-radius:10px;">Clear</button>
+          <button class="btn2 compact" id="btnSetGrad1090" type="button">Set Grad 10/90</button>
+          <button class="btn2 compact" id="btnDebugGrad1090" type="button">Debug Grad 10/90</button>
+          <button class="btn2 compact" id="btnClearLog" type="button">Clear</button>
         </div>
         <div id="log"></div>
       </div>
@@ -2073,6 +1346,7 @@
   <script src="js/update/semver.js"></script>
   <script src="js/update/manifest.js"></script>
   <script src="js/update/ui.js"></script>
+  <script src="js/publish/ui.js"></script>
   <script src="js/dimensions-logic.js"></script>
   <script src="js/preflight-logic.js"></script>
   <script src="js/main.js"></script>

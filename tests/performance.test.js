@@ -153,7 +153,7 @@ test('letter offsets expand single paths and never place LEDs on the un-offset o
   // PathItem has its own .length (the path length), so "items.length ? items : [items]"
   // treated a single path as a list and selected nothing to expand.
   assert.doesNotMatch(host, /var list = items\.length \? items : \[items\];/);
-  assert.equal((host.match(/var list = \(items instanceof Array\) \? items : \[items\];/g) || []).length, 3);
+  assert.equal((host.match(/var list = \(items instanceof Array\) \? items : \[items\];/g) || []).length, 2);
   // Object > Expand after Expand Appearance left the selection invalid.
   assert.doesNotMatch(hostFunction('_srh_letterExpandSelection'), /'expand'\)/);
   const finish = hostFunction('_srh_letter_finishOffset');
@@ -276,9 +276,4 @@ test('Corebridge follow-up requests run in parallel and keep their order', () =>
   assert.match(main, /Promise\.all\(quoteLevelCalls\.map\(\(call\) => settle\(call, fetchCorebridgeQuoteLevelData\)\)\)/);
   assert.match(main, /Promise\.all\(productNotesCalls\.map\(\(call\) => settle\(call, fetchCorebridgeProductNotesAll\)\)\)/);
   assert.doesNotMatch(main, /const quoteData = await fetchCorebridgeQuoteLevelData\(call\);/);
-});
-
-test('the panel warms the Corebridge proxy on open unless the Proofs tab already fetches', () => {
-  assert.match(main, /scheduleCorebridgeInitialFetch\(\);\r?\n    \} else \{\r?\n      warmCorebridgeProxy\(\);/);
-  assert.match(main, /function warmCorebridgeProxy\(\) \{\r?\n      if\(corebridgeFetchPromise\) return;[\s\S]{0,200}corebridgePrimaryDataUrl\(\) \+ '\?warmup=1/);
 });

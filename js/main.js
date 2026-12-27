@@ -45,29 +45,6 @@
   }
   function ensureToastUi() {
     if($('srhToastRoot')) return;
-    const style = document.createElement('style');
-    style.id = 'srhToastStyles';
-    style.textContent = [
-      '#srhToastRoot{position:fixed;top:14px;right:14px;left:auto;z-index:2147483000;display:flex;flex-direction:column;align-items:flex-end;gap:10px;pointer-events:none;}',
-      '.srh-toast{min-width:250px;max-width:420px;min-height:68px;background:#141414;color:#f2f2f2;border:1px solid #3a3a3a;border-radius:12px;box-shadow:inset 0px 1px 2px rgba(255,255,255,0.12),5px 8px 10px rgba(0,0,0,0.45),0 0px 1px rgba(0,0,0,0.6);overflow:hidden;pointer-events:auto;opacity:0;transform:translateY(-6px);transition:opacity .14s ease,transform .14s ease;}',
-      '.srh-toast.in{opacity:1;transform:translateY(0);}',
-      '.srh-toast-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px 6px 12px;font-size:12px;font-weight:800;line-height:1.25;}',
-      '.srh-toast-headMain{display:flex;align-items:center;gap:8px;min-width:0;}',
-      '.srh-toast-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-      '.srh-toast-spinner{width:13px;height:13px;border:2px solid rgba(255,255,255,0.28);border-top-color:#fff;border-radius:50%;animation:srhToastSpin .7s linear infinite;flex:0 0 auto;}',
-      '.srh-toast-close{appearance:none;border:1px solid #4b4b4b;background:#1f1f1f;color:#d9d9d9;border-radius:8px;width:20px;height:20px;line-height:16px;cursor:pointer;padding:0;}',
-      '.srh-toast-close:hover{background:#2a2a2a;}',
-      '.srh-toast-body{padding:0 12px 10px 12px;min-height:18px;font-size:12px;line-height:1.4;word-break:break-word;}',
-      '.srh-toast-progressWrap{height:4px;background:#222;}',
-      '.srh-toast-progress{height:100%;width:100%;transform-origin:left center;background:#5a5a5a;}',
-      '@keyframes srhToastSpin{to{transform:rotate(360deg);}}',
-      '.srh-toast.info{border-left:3px solid #3b82f6;}',
-      '.srh-toast.success{border-left:3px solid #22c55e;}',
-      '.srh-toast.warn{border-left:3px solid #f59e0b;}',
-      '.srh-toast.error{border-left:3px solid #dc2626;}'
-    ].join('');
-    document.head.appendChild(style);
-
     const root = document.createElement('div');
     root.id = 'srhToastRoot';
     document.body.appendChild(root);
@@ -99,7 +76,7 @@
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'srh-toast-close';
-    close.textContent = 'x';
+    close.textContent = '×';
     const body = document.createElement('div');
     body.className = 'srh-toast-body';
     body.textContent = String(message || title);
@@ -267,11 +244,18 @@
       .replace(/\n/g, '\\n');
   }
 
+  // Passwords, keys and file pickers must never reach the settings file. The
+  // update options have a file of their own.
+  function isPanelSetting(el) {
+    if(!el || !el.id || el.hasAttribute('data-not-saved')) return false;
+    if(el.id === 'automaticUpdatesEnabled' || el.id === 'updateChannel') return false;
+    return !/^(password|file)$/i.test(el.type || '');
+  }
+
   function collectPanelSettings() {
     const settings = {};
     $all('input[id], select[id], textarea[id]').forEach((el) => {
-      if(!el || !el.id) return;
-      if(el.id === 'automaticUpdatesEnabled' || el.id === 'updateChannel') return;
+      if(!isPanelSetting(el)) return;
       if(el.id === 'dimensionThemeProfileSelect') return;
       const type = (el.type || '').toLowerCase();
       if(type === 'checkbox' || type === 'radio') settings[el.id] = !!el.checked;
@@ -288,10 +272,9 @@
     try {
       Object.keys(settings).forEach((key) => {
         if(key === '__activeTab') return;
-        if(key === 'automaticUpdatesEnabled' || key === 'updateChannel') return;
         if(key === 'dimensionThemeProfileSelect') return;
         const el = $(key);
-        if(!el) return;
+        if(!isPanelSetting(el)) return;
         const type = (el.type || '').toLowerCase();
         const value = settings[key];
         if(type === 'checkbox' || type === 'radio') el.checked = !!value;
@@ -324,7 +307,7 @@
     schedulePanelSettingsSave = scheduleSave;
 
     $all('input[id], select[id], textarea[id]').forEach((el) => {
-      if(el.id === 'automaticUpdatesEnabled' || el.id === 'updateChannel') return;
+      if(!isPanelSetting(el)) return;
       el.addEventListener('input', scheduleSave);
       el.addEventListener('change', scheduleSave);
     });
@@ -390,7 +373,6 @@
     ? (window.srhGlobalState = window.srhGlobalState || {})
     : {};
   if(!srhGlobalState.corebridgePartSearchEntriesByName) srhGlobalState.corebridgePartSearchEntriesByName = {};
-  if(!srhGlobalState.corebridgePartSearchEntriesRaw) srhGlobalState.corebridgePartSearchEntriesRaw = [];
 
   document.addEventListener('DOMContentLoaded', () => {
     wireTabs();
@@ -448,11 +430,13 @@
     const tabs = $all('.tab[data-tab]');
     const panels = $all('[role="tabpanel"]');
 
-    function activate(tabId) {
+    function activate(tabId, openedByUser) {
       if(tabId !== 'tab-lightbox' && stopLightboxMeasureLiveFn) stopLightboxMeasureLiveFn();
       if(tabId !== 'tab-corebridge' && stopCorebridgeFlashTickPollingFn) stopCorebridgeFlashTickPollingFn('tab leave');
       tabs.forEach(t => t.classList.toggle('active', t.getAttribute('data-tab') === tabId));
       panels.forEach(p => p.classList.toggle('hidden', p.id !== tabId));
+      const activeTab = tabs.find(t => t.getAttribute('data-tab') === tabId);
+      if(activeTab && $('panelTitle')) $('panelTitle').textContent = activeTab.getAttribute('title') || activeTab.textContent.trim();
       if(tabId === 'tab-colours' && typeof window.refreshColours === 'function') {
         window.refreshColours({useCache: true});
       }
@@ -463,7 +447,7 @@
         scheduleDimensionSelectionHintRefresh();
       }
       if(tabId === 'tab-corebridge' && typeof scheduleCorebridgeInitialFetch === 'function') {
-        scheduleCorebridgeInitialFetch();
+        scheduleCorebridgeInitialFetch(!!openedByUser);
         callJSX('signarama_helper_corebridge_updatePageNumbers()', function(res) {
           if(/^Error:/i.test(String(res || ''))) log('Page number refresh error: ' + res);
         });
@@ -475,7 +459,7 @@
     activateTabFn = activate;
 
     tabs.forEach(t => {
-      t.addEventListener('click', () => activate(t.getAttribute('data-tab')));
+      t.addEventListener('click', () => activate(t.getAttribute('data-tab'), true));
     });
 
     // default
@@ -500,17 +484,17 @@
     if(overlay) overlay.remove();
     overlay = document.createElement('div');
     overlay.id = 'srhConfirmOverlay';
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147482000;background:rgba(0,0,0,.48);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
+    overlay.className = 'panel-overlay';
     const dialog = document.createElement('div');
-    dialog.style.cssText = 'width:min(460px,100%);max-height:calc(100vh - 32px);overflow:auto;background:#171717;color:#eee;border:1px solid #454545;border-radius:12px;box-shadow:0 16px 34px rgba(0,0,0,.55);';
+    dialog.className = 'panel-dialog';
     const head = document.createElement('div');
-    head.style.cssText = 'padding:12px 14px;border-bottom:1px solid #333;font-weight:800;background:#111;';
+    head.className = 'panel-dialog-head';
     head.textContent = title || 'Confirm';
     const body = document.createElement('div');
-    body.style.cssText = 'padding:14px;font-size:13px;line-height:1.45;white-space:pre-wrap;';
+    body.className = 'panel-dialog-body';
     body.textContent = message || '';
     const actions = document.createElement('div');
-    actions.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;padding:0 14px 14px 14px;';
+    actions.className = 'panel-dialog-actions';
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'btn2';
@@ -518,7 +502,7 @@
     cancel.textContent = cancelText || 'Cancel';
     const ok = document.createElement('button');
     ok.type = 'button';
-    ok.className = 'btn2 danger';
+    ok.className = 'btn2 primary';
     ok.style.width = 'auto';
     ok.textContent = okText || 'OK';
     function close(runOk) {
@@ -542,17 +526,17 @@
     if(overlay) overlay.remove();
     overlay = document.createElement('div');
     overlay.id = 'srhNoticeOverlay';
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147482000;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;pointer-events:auto;';
+    overlay.className = 'panel-overlay';
     const dialog = document.createElement('div');
-    dialog.style.cssText = 'width:min(460px,100%);max-height:calc(100vh - 32px);overflow:auto;background:#171717;color:#eee;border:1px solid #454545;border-radius:12px;box-shadow:0 16px 34px rgba(0,0,0,.55);';
+    dialog.className = 'panel-dialog';
     const head = document.createElement('div');
-    head.style.cssText = 'padding:12px 14px;border-bottom:1px solid #333;font-weight:800;background:#111;';
+    head.className = 'panel-dialog-head';
     head.textContent = title || 'Notice';
     const body = document.createElement('div');
-    body.style.cssText = 'padding:14px;font-size:13px;line-height:1.45;white-space:pre-wrap;';
+    body.className = 'panel-dialog-body';
     body.textContent = message || '';
     const actions = document.createElement('div');
-    actions.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;padding:0 14px 14px 14px;';
+    actions.className = 'panel-dialog-actions';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'btn2';
@@ -747,6 +731,12 @@
     }
 
 
+    const weedBorderBox = $('pathBleedWeedBorder');
+    if(weedBorderBox && $('pathBleedWeedOffset')) {
+      const syncWeedOffset = () => {$('pathBleedWeedOffset').disabled = !weedBorderBox.checked;};
+      weedBorderBox.addEventListener('change', syncWeedOffset);
+      syncWeedOffset();
+    }
     const applyPathBleed = $('btnApplyPathBleed');
     if(applyPathBleed) {
       applyPathBleed.onclick = () => {
@@ -756,7 +746,17 @@
         const outlineStroke = !!(($('pathBleedOutlineStroke') && $('pathBleedOutlineStroke').checked));
         const autoWeld = !!(($('pathBleedAutoWeld') && $('pathBleedAutoWeld').checked));
         const autoCloseOpenPaths = !!(($('pathBleedAutoCloseOpen') && $('pathBleedAutoCloseOpen').checked));
+        const weedBorder = !!(($('pathBleedWeedBorder') && $('pathBleedWeedBorder').checked));
+        const weedOffsetMm = num(($('pathBleedWeedOffset') && $('pathBleedWeedOffset').value) || 0);
+        const status = $('pathBleedStatus');
+        const showStatus = (text, tone) => {
+          if(!status) return;
+          status.textContent = text;
+          status.setAttribute('data-tone', tone || '');
+        };
         const payload = JSON.stringify({
+          weedBorder: weedBorder,
+          weedOffsetMm: weedOffsetMm,
           offsetMm: amt,
           createCutline: cut,
           outlineText: outlineText,
@@ -765,11 +765,18 @@
           autoCloseOpenPaths: autoCloseOpenPaths
         });
         const safe = payload.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        showStatus('Adding bleed…');
+        applyPathBleed.disabled = true;
+        // The result shows beside the button, so what was skipped isn't missed.
         runButtonJsxOperation("signarama_helper_applyPathBleed('" + safe + "')", {
           logFn: log,
-          toastTitle: 'Apply path bleed',
-          toastMessage: 'Bleed Successfully Added',
-          toastDuration: 2000
+          showToast: false,
+          onResult: (res) => {
+            applyPathBleed.disabled = false;
+            const text = String(res || 'Illustrator did not answer. Check the artwork, then try again.');
+            const failed = !res || /^(error|no\b)/i.test(text);
+            showStatus(text.replace(/^Error:\s*/i, ''), failed ? 'bad' : (/copied as is|left as is|Check /.test(text) ? 'warn' : 'good'));
+          }
         });
       };
     }
@@ -945,7 +952,9 @@
       corebridgeItemNumber.addEventListener('input', invalidateCorebridgeFetchCache);
       corebridgeItemNumber.addEventListener('change', invalidateCorebridgeFetchCache);
     }
-    const corebridgeFetchTimeoutMs = 20000;
+    // The server sleeps when nobody uses it, and takes ~16 s to wake. Giving up
+    // early only meant asking, and paying, twice.
+    const corebridgeFetchTimeoutMs = 60000;
     function corebridgeProxyBaseUrl() {
       const select = $('corebridgeProxyBaseUrl');
       return select ? select.value : 'https://signschedulerapp.ts.r.appspot.com';
@@ -953,8 +962,24 @@
     function corebridgePrimaryDataUrl() {return corebridgeProxyBaseUrl() + '/CB_DesignBoard_Data';}
     function corebridgePartSearchEntriesUrl() {return corebridgeProxyBaseUrl() + '/CB_OrderEntryProducts_PartSearchEntries';}
     const corebridgeProxySelect = $('corebridgeProxyBaseUrl');
-    if(corebridgeProxySelect) corebridgeProxySelect.addEventListener('change', () => {invalidateCorebridgeFetchCache(); preloadCorebridgePartSearchEntries();});
-    async function preloadCorebridgePartSearchEntries() {
+    if(corebridgeProxySelect) corebridgeProxySelect.addEventListener('change', () => {
+      invalidateCorebridgeFetchCache();
+      corebridgeLastFetchAt = 0;
+    });
+    // Thicknesses for the substrate line of a proof. Only fetched when a proof is
+    // made, then kept on this computer for a day: it is the biggest download
+    // here and hardly ever changes.
+    const CB_PARTS_KEY = 'srhCorebridgePartThickness';
+    const CB_PARTS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+    async function ensureCorebridgePartThicknesses() {
+      if(Object.keys(srhGlobalState.corebridgePartSearchEntriesByName).length) return;
+      try {
+        const saved = JSON.parse(localStorage.getItem(CB_PARTS_KEY) || 'null');
+        if(saved && saved.byName && Date.now() - saved.at < CB_PARTS_MAX_AGE_MS) {
+          srhGlobalState.corebridgePartSearchEntriesByName = saved.byName;
+          return;
+        }
+      } catch(_ePartsCache) { }
       function tryParseJsonLoose(value) {
         if(value == null) return null;
         if(typeof value === 'object') return value;
@@ -991,11 +1016,7 @@
         return [];
       }
       try {
-        const res = await fetch(corebridgePartSearchEntriesUrl() + '?_ts=' + Date.now(), {
-          method: 'GET',
-          cache: 'no-store',
-          headers: {pragma: 'no-cache', 'cache-control': 'no-cache'}
-        });
+        const res = await fetchWithTimeout(corebridgePartSearchEntriesUrl(), {method: 'GET', cache: 'no-store'});
         const text = await res.text();
         if(!res.ok) throw new Error('HTTP ' + res.status + ' ' + res.statusText);
         const parsed = tryParseJsonLoose(text);
@@ -1010,22 +1031,15 @@
           if(!byName[norm]) byName[norm] = {name: rawName, thickness: thickness};
         });
         srhGlobalState.corebridgePartSearchEntriesByName = byName;
-        srhGlobalState.corebridgePartSearchEntriesRaw = rows;
-        if(typeof window !== 'undefined') {
-          window.corebridgePartSearchEntriesByName = byName;
-          window.corebridgePartSearchEntriesRaw = rows;
-        }
-        const sample = rows.slice(0, 5).map((row) => ({
-          name: String((row && (row.PartName || row.Name || row.name || row.DisplayName || row.displayName)) || ''),
-          thickness: String((row && (row.Thickness != null ? row.Thickness : (row.thickness != null ? row.thickness : ''))) || '')
-        }));
-        log('Corebridge part search preload: ' + rows.length + ' rows (' + Object.keys(byName).length + ' indexed).');
-        log('Corebridge part search payload sample: ' + JSON.stringify(sample));
+        try {
+          if(rows.length) localStorage.setItem(CB_PARTS_KEY, JSON.stringify({at: Date.now(), byName: byName}));
+        } catch(_ePartsSave) { }
+        log('Corebridge part list: ' + rows.length + ' parts.');
       } catch(err) {
-        log('Corebridge part search preload failed: ' + (err && err.message ? err.message : err));
+        log('Corebridge part list failed, so thicknesses may be missing: ' + (err && err.message ? err.message : err));
       }
     }
-    preloadCorebridgePartSearchEntries();
+    let corebridgeLastFetchAt = 0;
     let corebridgeLastAllData = [];
     let corebridgeLastFilteredData = [];
     let corebridgeInitialFetchStarted = false;
@@ -1832,7 +1846,7 @@
           return await fetch(url, requestOptions);
         } catch(err) {
           if(err && err.name === 'AbortError') {
-            throw new Error('Request timed out after 20 seconds.');
+            throw new Error('Request timed out after 60 seconds.');
           }
           throw err;
         } finally {
@@ -1843,7 +1857,7 @@
       let timeoutHandle = null;
       const request = fetch(url, fetchOptions || {});
       const timeout = new Promise((resolve, reject) => {
-        timeoutHandle = setTimeout(() => reject(new Error('Request timed out after 20 seconds.')), corebridgeFetchTimeoutMs);
+        timeoutHandle = setTimeout(() => reject(new Error('Request timed out after 60 seconds.')), corebridgeFetchTimeoutMs);
       });
       try {
         return await Promise.race([request, timeout]);
@@ -1930,14 +1944,9 @@
         let lastErr = null;
         for(let attempt = 1; attempt <= 2; attempt++) {
           try {
-            res = await fetchWithTimeout(url, {
-              method: 'GET',
-              cache: 'no-store',
-              headers: {
-                pragma: 'no-cache',
-                'cache-control': 'no-cache'
-              }
-            });
+            // No custom headers: they make the browser send a second,
+            // billed request first to ask permission.
+            res = await fetchWithTimeout(url, {method: 'GET', cache: 'no-store'});
             if(res.ok) break;
             if(attempt === 1 && res.status >= 500) {
               await new Promise((resolve) => setTimeout(resolve, 250));
@@ -1946,10 +1955,6 @@
             break;
           } catch(err) {
             lastErr = err;
-            if(attempt === 1) {
-              await new Promise((resolve) => setTimeout(resolve, 250));
-              continue;
-            }
             throw err;
           }
         }
@@ -1978,6 +1983,7 @@
         });
 
         corebridgeLastAllData = list;
+        corebridgeLastFetchAt = Date.now();
         renderCorebridgeLookup(list);
         corebridgeLastFilteredData = filteredData;
         corebridgeHasFetchedData = true;
@@ -1987,20 +1993,16 @@
           const dumpText = JSON.stringify(filteredData, null, 2) + '\n\n' + buildCorebridgeSecondaryFetchLog(secondaryFetchPlan);
           renderCorebridgeDataDump(dumpText);
         }
-        let secondaryFetchResults = null;
-        if(opts.executeSecondaryFetches) {
-          secondaryFetchResults = await executeCorebridgeSecondaryFetches({plan: secondaryFetchPlan});
-          if(opts.renderDump !== false) appendCorebridgeDataDump(buildCorebridgeSecondaryFetchResultsLog(secondaryFetchResults));
-        }
-        corebridgeLastSecondaryFetchResults = secondaryFetchResults;
+        // The order's details and notes are fetched when a proof is made, for
+        // that item only.
+        corebridgeLastSecondaryFetchResults = null;
         return {
           res: res,
           allData: list,
           filteredData: filteredData,
           jobNumber: jobNumber,
           itemNumber: itemNumber,
-          secondaryFetchPlan: secondaryFetchPlan,
-          secondaryFetchResults: secondaryFetchResults
+          secondaryFetchPlan: secondaryFetchPlan
         };
       })();
       try {
@@ -2008,12 +2010,20 @@
       } finally {
         corebridgeFetchPromise = null;
         setCorebridgeFetchLoading(false);
+        updateCorebridgeFetchNote();
       }
+    }
+    function updateCorebridgeFetchNote(text) {
+      const note = $('corebridgeFetchNote');
+      if(!note) return;
+      note.textContent = text || (corebridgeLastFetchAt
+        ? 'Updated ' + new Date(corebridgeLastFetchAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) + '. Pull Data gets the latest.'
+        : 'Jobs could not be loaded. Press Pull Data to try again.');
     }
     async function executeCorebridgePullData(options) {
       const opts = options || {};
       try {
-        const result = await fetchCorebridgeFilteredData({showLoading: true, renderDump: true, executeSecondaryFetches: true});
+        const result = await fetchCorebridgeFilteredData({showLoading: true, renderDump: true});
         log('Corebridge pull data: ' + result.res.status + ' ' + result.res.statusText);
         if(opts.toastOnSuccess !== false) showToast('Corebridge data pulled.', {type: 'success', title: 'Corebridge'});
         return result;
@@ -2030,7 +2040,9 @@
       }
     }
     async function executeCorebridgeInitialFetch() {
+      // Coming back to the tab reuses the jobs that are already here.
       if(corebridgeInitialFetchStarted) return;
+      if(corebridgeLastFetchAt && Date.now() - corebridgeLastFetchAt < CB_REUSE_MS) return;
       corebridgeInitialFetchStarted = true;
       try {
         await executeCorebridgePullData({toastOnSuccess: false, toastOnError: false});
@@ -2041,31 +2053,29 @@
         corebridgeInitialFetchStarted = false;
       }
     }
-    scheduleCorebridgeInitialFetch = function() {
-      setTimeout(executeCorebridgeInitialFetch, 0);
+    // Every request costs Google server time, so data is only fetched when someone
+    // opens this tab. Illustrator starting up with the tab already showing isn't
+    // that: then the first click in it is.
+    const CB_REUSE_MS = 10 * 60 * 1000;
+    const corebridgeTabPanel = $('tab-corebridge');
+    function fetchOnFirstUse() {
+      stopWaitingForFirstUse();
+      executeCorebridgeInitialFetch();
+    }
+    function stopWaitingForFirstUse() {
+      corebridgeTabPanel.removeEventListener('pointerdown', fetchOnFirstUse);
+      corebridgeTabPanel.removeEventListener('focusin', fetchOnFirstUse);
+    }
+    scheduleCorebridgeInitialFetch = function(openedByUser) {
+      stopWaitingForFirstUse();
+      if(openedByUser) {
+        setTimeout(executeCorebridgeInitialFetch, 0);
+        return;
+      }
+      updateCorebridgeFetchNote('Click here to load the jobs.');
+      corebridgeTabPanel.addEventListener('pointerdown', fetchOnFirstUse);
+      corebridgeTabPanel.addEventListener('focusin', fetchOnFirstUse);
     };
-    if(document.querySelector('.tab[data-tab="tab-corebridge"].active') || (document.querySelector('.tab[data-tab="tab-corebridge"]') && !document.getElementById('tab-corebridge').classList.contains('hidden'))) {
-      scheduleCorebridgeInitialFetch();
-    } else {
-      warmCorebridgeProxy();
-    }
-    // The proxy (App Engine, min_instances 0) starts cold: its first data
-    // request boots the instance and logs into Corebridge with a headless
-    // browser (~16 s against ~1 s warm). Make that request in the background
-    // when the panel opens, so Pull Data is fast. The data is discarded;
-    // requesting "/" would wake the instance but not log in.
-    function warmCorebridgeProxy() {
-      if(corebridgeFetchPromise) return;
-      const started = Date.now();
-      fetch(corebridgePrimaryDataUrl() + '?warmup=1&_ts=' + started, {method: 'GET', cache: 'no-store', credentials: 'omit'})
-        .then((res) => {
-          log('Corebridge proxy warm-up: HTTP ' + res.status + ' in ' + (Date.now() - started) + ' ms.');
-          return res.text();
-        })
-        .catch((err) => {
-          log('Corebridge proxy warm-up failed: ' + ((err && err.message) ? err.message : err));
-        });
-    }
     if(corebridgePullData) {
       corebridgePullData.onclick = async () => {
         try {
@@ -2087,6 +2097,10 @@
     if(corebridgeCreateProofFromData) {
       async function runCorebridgeProofCreation(mode) {
         const criteriaNow = getCorebridgeCriteriaFromFields();
+        if(!criteriaNow.jobNumber) {
+          showToast('Pick a job from the list, or type its job number.', {type: 'warn', title: 'Corebridge'});
+          return;
+        }
         if((corebridgeCriteriaChanged(criteriaNow) || !corebridgeHasFetchedData) && !useCachedCorebridgeDataForCriteria(criteriaNow)) {
           showToast('Click Pull Data to load the current job and item first.', {type: 'warn', title: 'Corebridge'});
           return;
@@ -2106,14 +2120,24 @@
           return;
         }
 
-        if(!corebridgeLastSecondaryFetchResults) {
-          const secondaryPlan = buildCorebridgeSecondaryFetchPlan(corebridgeLastFilteredData);
-          corebridgeLastSecondaryFetchResults = await executeCorebridgeSecondaryFetches({plan: secondaryPlan});
-          appendCorebridgeDataDump(buildCorebridgeSecondaryFetchResultsLog(corebridgeLastSecondaryFetchResults));
-        }
-
         const safeProofPath = jsxEscapeDoubleQuoted(proofPath);
-        const proofPayload = await buildCorebridgeProofPayload();
+        let proofPayload = null;
+        setCorebridgeFetchLoading(true);
+        try {
+          const partThicknesses = ensureCorebridgePartThicknesses();
+          if(!corebridgeLastSecondaryFetchResults) {
+            const secondaryPlan = buildCorebridgeSecondaryFetchPlan(corebridgeLastFilteredData);
+            corebridgeLastSecondaryFetchResults = await executeCorebridgeSecondaryFetches({plan: secondaryPlan});
+            appendCorebridgeDataDump(buildCorebridgeSecondaryFetchResultsLog(corebridgeLastSecondaryFetchResults));
+          }
+          await partThicknesses;
+          proofPayload = await buildCorebridgeProofPayload();
+        } finally {
+          setCorebridgeFetchLoading(false);
+        }
+        // A request that failed is asked for again next time.
+        const secondaryRows = corebridgeLastSecondaryFetchResults.quoteLevel.concat(corebridgeLastSecondaryFetchResults.productNotes);
+        if(secondaryRows.some((row) => !row.ok)) corebridgeLastSecondaryFetchResults = null;
         const resolvedAddress = String(readValueAtPath(proofPayload, 'Derived.installAddress') || '');
         const hasQrSvg = !!String(readValueAtPath(proofPayload, 'DerivedAssets.addressQrSvg') || '').trim();
         const hasQrPng = !!String(readValueAtPath(proofPayload, 'DerivedAssets.addressQrPngDataUrl') || '').trim();
@@ -3918,7 +3942,7 @@
       const bounds = svgPayload.boundsMm || {};
       const overlay = document.createElement('div');
       overlay.id = 'letterLedAddOverlay';
-      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147482000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
+      overlay.className = 'panel-overlay';
       overlay.innerHTML = '<div class="card" style="width:min(460px,100%);max-height:calc(100vh - 32px);overflow:auto;margin:0;">' +
         '<div class="cardTitle">Add Selection to LED Library</div><div class="small" style="margin:5px 0 12px;">The selected Illustrator artwork was converted to SVG. Enter its LED specifications.</div>' +
         '<div class="grid2">' +

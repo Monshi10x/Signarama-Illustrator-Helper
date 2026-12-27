@@ -10,17 +10,26 @@ The existing panel settings are written by ExtendScript to an OS user-data locat
 
 The panel checks `https://api.github.com/repos/Monshi10x/Signarama-Illustrator-Helper/releases` asynchronously 1.5 seconds after every panel startup, unless automatic checks are disabled. **Check for Updates** always performs a fresh check. Stable is the default channel and ignores drafts and prereleases; beta allows prereleases. The checker inspects only the newest compatible published release with `update.json` and compares that version with the installed version; it does not download manifests for every historical release. Malformed manifests, disallowed download hosts, wrong plugin IDs/types, or non-newer semantic versions are rejected. GitHub release downloads may redirect from `github.com` to the exact `release-assets.githubusercontent.com` asset host; both are allowlisted while lookalike domains and non-HTTPS URLs remain rejected.
 
-The Updates tab shows checking, current, available, downloading, ready, postponed, skipped, and safe error states. Available releases show installed/available versions, date, size, and the release-notes URL. Major releases are never installed silently. Automatic checking can be disabled. A dismissed version is not shown automatically again unless mandatory or superseded, while a manual check can show it.
+The Updates tab has one button. It checks, then becomes **Update now**. Progress, success and errors all show in the tab: no PowerShell, no Windows prompt and no second window. Illustrator stays open.
 
-The CEP panel downloads a ZIP into the external update data directory and verifies its exact size (when declared) and SHA-256 before enabling installation. On Windows, system-wide CEP installations under Program Files request elevation through a visible PowerShell `Start-Process -Verb RunAs` broker and run the standalone `updater.ps1`; the CEP host executable is never treated as Node.js. The panel waits for the broker and reports cancellation or launch errors instead of assuming it started. The user must approve the Windows UAC prompt. The PowerShell window explicitly reports when it is waiting for Illustrator to close, installing, complete, or failed, and must remain open until completion. The updater waits up to 30 minutes for Illustrator to be closed and never force-quits it, because doing so could discard or interrupt unsaved work. It validates every archive entry against absolute paths and traversal, extracts into staging, validates `CSXS/manifest.xml`, plugin ID, version, and `index.html`, and only then renames the current installation to a versioned backup. Directory renames provide atomic replacement where the filesystem permits. Any replacement or post-install validation error restores the backup. Recent installer launch, completion, and failure events are shown in the developer log on the next panel load. The user manually reopens Illustrator after installation.
+Installing, in `updater.js`:
+
+1. The ZIP is downloaded and its size and SHA-256 are checked.
+2. It is read in memory (`archive.js`; every file's CRC and path is checked), and the plugin ID and version must match.
+3. The files it replaces are copied to a backup. The two latest backups are kept.
+4. The files are written in place, the manifest last. Files the new version no longer has are removed from `CSXS`, `css`, `js` and `jsx`. `jsx/scripts` and `.local` are never cleaned.
+5. If anything fails, every file is put back.
+6. The panel reloads itself as the new version. A restart is only asked for when the manifest changed, because Illustrator reads that at start-up.
+
+If this Windows user can't write to the installed folder, the update goes to `%APPDATA%\Adobe\CEP\extensions\Signarama-Illustrator-Helper` instead. CEP loads the highest version of an extension, so it takes over the next time Illustrator starts.
 
 Update logic is separated into:
 
 - `semver.js`: semantic parsing and comparison.
 - `manifest.js`: strict update metadata and release selection.
-- `runtime.js`: GitHub checks, external preferences, downloads, hashing, and handoff.
-- `archive.js`: archive path safety.
-- `updater.js`: wait, stage, validate, back up, replace, log, and roll back.
+- `runtime.js`: GitHub checks, external preferences, downloads, hashing and logging.
+- `archive.js`: ZIP reading and path safety.
+- `updater.js`: validate, back up, replace and roll back.
 - `ui.js`: panel state only.
 
 ## Paths and retained data
@@ -34,7 +43,6 @@ Updater state is outside that replaceable directory:
 | Root | `%APPDATA%\Signarama\Illustrator Helper` | `~/Library/Application Support/Signarama/Illustrator Helper` |
 | Preferences | `update-preferences.json` under root | same |
 | Downloads | `updates\downloads` | `updates/downloads` |
-| Staging | `updates\staging` | `updates/staging` |
 | Backups | `updates\backups\<version>` | `updates/backups/<version>` |
 | Logs | `updates\logs\YYYY-MM-DD.jsonl` | `updates/logs/YYYY-MM-DD.jsonl` |
 
@@ -71,7 +79,7 @@ The workflow marks tags containing `-` as GitHub prereleases and the generator a
 
 ## Rollback and uninstall
 
-Rollback is automatic when extraction, staging validation, replacement, or post-install validation fails. To restore manually, close Illustrator, move the current extension directory aside, and move the desired directory from `updates/backups/<version>` back to the original extension path. Do not merge the directories. Reopen Illustrator and verify the version. Backups are intentionally retained until an administrator removes them after a successful health check.
+Rollback is automatic when an install fails. To go back by hand, close Illustrator and copy the contents of `updates/backups/<version>` over the extension folder. A backup holds only the files that the update replaced or removed.
 
 To uninstall, close Illustrator and remove the extension directory. Optionally remove the external Signarama root above to delete update preferences, packages, backups, and logs; leaving it preserves settings for reinstall.
 
@@ -81,13 +89,17 @@ To uninstall, close Illustrator and remove the extension directory. Optionally r
 - No GitHub or Adobe credentials are embedded. Public releases are the supported unattended source.
 - SHA-256, package size, plugin ID, semantic version, required structure, and ZIP paths are checked before replacement.
 - Downloaded content is never executed before verification. `eval` is not used by updater metadata code.
-- The updater passes external values as process arguments. ZIP filenames are locally derived from validated SemVer.
-- A verified backup must exist before the new directory is installed; failed swaps roll back rather than merge partial files.
-- CEP cannot replace loaded files safely, so Illustrator must be closed and manually reopened. The updater will time out rather than force-quit.
-- Windows extraction uses built-in PowerShell; macOS uses `/usr/bin/unzip`. Corporate policy or antivirus may block either helper or filesystem replacement, in which case the old installation remains or is rolled back.
+- ZIP filenames are locally derived from validated SemVer.
+- Antivirus or company policy may block writing the files. The old version is then kept and the tab says so.
 - Adobe package signing did not exist in the repository. ZIP hashing provides integrity, but not publisher identity beyond GitHub/TLS. Add ZXP signing in CI if a trusted certificate becomes available.
-- Automated tests exercise platform-independent logic and the Unix rollback path. Illustrator integration, Windows, macOS GUI behavior, permissions failures, antivirus behavior, offline mode, and restart must be manually tested on their target systems before claiming production support.
+- Automated tests cover install, rollback, the read-only fallback and the tab itself. Reloading inside Illustrator must be tried by hand.
 
 ## Manual acceptance checklist
 
-Before production, test offline/current/available checks, skip and remind-later, stable and beta selection, interrupted and bad-checksum downloads, corrupt/traversal archives, Illustrator left open, insufficient permissions, successful replacement, forced rollback, settings retention, and existing panel operations. Repeat on supported Windows and macOS versions with the actual Illustrator build.
+Before production, test offline/current/available checks, skip and remind-later, stable and beta selection, interrupted and bad-checksum downloads, corrupt/traversal archives, insufficient permissions, successful replacement, forced rollback, settings retention, and existing panel operations. Repeat on supported Windows and macOS versions with the actual Illustrator build.
+
+## Publishing a script from the panel
+
+**Scripts > Publish a script** writes a file to `jsx/scripts` on the repository's default branch (`master`) through the GitHub API. That push starts the release workflow, so everyone gets the script with the next update.
+
+The repository is public, so no key is in the code. Each computer that may publish is set up once with a fine-grained GitHub key (this repository only, Contents: Read and write). It is encrypted with the publishing password (scrypt and AES-256-GCM) in `publish-key.json` under the root above. Neither the key nor the password is logged or saved with the panel settings.

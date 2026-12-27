@@ -1,6 +1,9 @@
 /* global SignaramaUpdaterUI */
+// The Updates tab: one button that checks, then installs. Everything happens
+// in the panel, so there is no second window to find or close.
 (function(root) {
   'use strict';
+  var PENDING_KEY = 'srhPendingUpdate';
   function el(id) {return document.getElementById(id);}
   function log(message, level) {
     var output = el('updateDevLog');
@@ -11,81 +14,177 @@
     }
     if(root.console) {(level === 'ERROR' && root.console.error ? root.console.error : root.console.log).call(root.console, '[Updater] ' + message);}
   }
+  function detail(error) {return error && error.stack ? error.stack : String(error);}
   function extensionDirectory(path) {
     var directory = root.__adobe_cep__ ? root.__adobe_cep__.getSystemPath('extension') : __dirname;
     directory = decodeURI(directory);
     if(/^file:\/\//i.test(directory)) directory = process.platform === 'win32' ? directory.replace(/^file:\/\/\/?/i, '') : directory.replace(/^file:\/\//i, '');
     return path.resolve(directory);
   }
+  function readPending() {
+    try {return JSON.parse(root.localStorage.getItem(PENDING_KEY) || 'null');} catch(_error) {return null;}
+  }
+  function writePending(value) {
+    try {
+      if(value) root.localStorage.setItem(PENDING_KEY, JSON.stringify(value));
+      else root.localStorage.removeItem(PENDING_KEY);
+    } catch(_error) { }
+  }
+
   function init() {
-    if(el('btnClearUpdateLog')) el('btnClearUpdateLog').addEventListener('click', function() {if(el('updateDevLog')) el('updateDevLog').textContent = ''; log('Developer log cleared.');});
-    log('Update panel initialising.');
-    if(typeof require !== 'function') {log('Node.js integration is unavailable; the updater cannot start.', 'ERROR'); return;}
-    var runtime, packageInfo, path, extensionPath;
+    if(el('btnClearUpdateLog')) el('btnClearUpdateLog').addEventListener('click', function() {if(el('updateDevLog')) el('updateDevLog').textContent = '';});
+    var button = el('btnUpdate');
+    function visible(id, show) {var node = el(id); if(node) node.classList.toggle('hidden', !show);}
+    // tone: '', 'good', 'warn' or 'bad'
+    function show(title, text, tone) {
+      el('updateTitle').textContent = title;
+      el('updateStatus').textContent = text || '';
+      el('updateCard').setAttribute('data-tone', tone || '');
+    }
+    if(typeof require !== 'function') {
+      button.disabled = true;
+      show('Updates unavailable', 'This copy of the panel cannot update itself. Reinstall it once to fix this.', 'bad');
+      log('Node.js integration is unavailable.', 'ERROR');
+      return;
+    }
+
+    var runtime, path, extensionPath, installed;
     try {
       path = require('path');
       extensionPath = extensionDirectory(path);
       runtime = require(path.join(extensionPath, 'js', 'update', 'runtime.js'));
-      packageInfo = require(path.join(extensionPath, 'package.json'));
-      log('Update runtime loaded from ' + extensionPath + '.');
+      installed = runtime.installedVersion(extensionPath);
+      log('Version ' + installed + ' in ' + extensionPath + '.');
       runtime.recentLogEvents(8).forEach(function(entry) {
-        if(entry.event === 'installation-failed' || entry.event === 'rollback-failed' || entry.event === 'updater-launch-failed') log('Previous installer error: ' + (entry.message || entry.event), 'ERROR');
-        else if(entry.event === 'installation-complete') log('Previous installer completed version ' + entry.targetVersion + '.');
-        else if(entry.event === 'updater-launched') log('Previous installer launch: elevation=' + entry.elevationRequested + ', executable=' + entry.executable + '.');
+        if(entry.event === 'installation-failed') log('Earlier install failed: ' + (entry.message || entry.event), 'ERROR');
       });
-    } catch(error) {log('Could not load the update runtime: ' + (error && error.message ? error.message : String(error)), 'ERROR'); return;}
-    var current = null, downloaded = null;
-    function visible(id, show) {var node = el(id); if(node) node.classList.toggle('hidden', !show);}
-    function status(text) {if(el('updateStatus')) el('updateStatus').textContent = text;}
-    function actions(available, ready) {
-      ['btnUpdateNow', 'btnUpdateLater', 'btnSkipUpdate'].forEach(function(id) {visible(id, available);});
-      visible('btnInstallUpdate', ready);
+    } catch(error) {
+      button.disabled = true;
+      show('Updates unavailable', 'The updater could not start. The rest of the panel still works.', 'bad');
+      log(detail(error), 'ERROR');
+      return;
+    }
+
+    var available = null, busy = false;
+    function setButton(label, primary) {
+      button.textContent = label;
+      button.classList.toggle('primary', !!primary);
+      button.disabled = busy;
+    }
+    function versions() {
+      el('updateVersions').textContent = 'Version ' + installed;
+      if(el('panelVersion')) el('panelVersion').textContent = 'v' + installed;
     }
     function showAvailable(manifest) {
-      current = manifest; actions(true, false);
+      available = manifest;
       visible('updateNotification', true);
-      el('updateVersions').textContent = 'Installed ' + packageInfo.version + ' · Available ' + manifest.version;
-      var size = manifest.packageSize ? (manifest.packageSize / 1048576).toFixed(1) + ' MB' : 'Size unavailable';
-      el('updateDetails').textContent = 'Published ' + new Date(manifest.publishedAt).toLocaleDateString() + ' · ' + size;
-      if(manifest.releaseNotesUrl) {var link = document.createElement('a'); link.href = manifest.releaseNotesUrl; link.textContent = ' · View release notes'; link.target = '_blank'; link.rel = 'noopener noreferrer'; el('updateDetails').appendChild(link);}
-      visible('updateDetails', true); status('An update is available. Review the release notes before installing major updates.');
+      visible('updateNotes', !!manifest.releaseNotesUrl);
+      show('Version ' + manifest.version + ' is ready', 'Takes a few seconds. Illustrator stays open and your artwork is not touched.', 'warn');
+      setButton('Update now', true);
     }
-    async function check(manual, force) {
-      log((manual ? 'Manual' : 'Automatic') + ' update check started for version ' + packageInfo.version + '.');
-      actions(false, false); visible('updateRestartPrompt', false); status('Checking for updates…'); el('btnCheckUpdates').disabled = true;
+    async function check(manual) {
+      if(busy) return;
+      busy = true; available = null;
+      visible('updateNotes', false);
+      if(manual) show('Checking for updates…', '');
+      setButton('Check for updates', false);
       try {
-        var result = await runtime.checkForUpdate(packageInfo.version, manual, function(message) {log(message);}, force);
-        if(result.status === 'available') showAvailable(result.manifest);
-        else if(result.status === 'current') {visible('updateNotification', false); status('You are using the latest version.');}
-        else if(result.status === 'no-releases') status('No published GitHub Release is available. A branch version or tag alone cannot be installed.');
-        else if(result.status === 'invalid-release') status('The latest release metadata is invalid. Nothing was downloaded.');
-        else if(result.status === 'not-due') status('The next automatic update check is not due yet.');
-        else status('This update has been skipped. Use Check for Updates to show it again.');
-        log('Update check finished with status: ' + result.status + '.');
-      } catch(error) {log('Update check failed: ' + (error && error.stack ? error.stack : String(error)), 'ERROR'); status(/rate limit/i.test(error.message) ? 'The update service rate limit was reached. Please try again later.' : 'Unable to reach the update server. The plugin remains available offline.');}
-      finally {el('btnCheckUpdates').disabled = false;}
+        var result = await runtime.checkForUpdate(installed, manual, function(message) {log(message);}, true);
+        busy = false;
+        setButton('Check for updates', false);
+        log('Check finished: ' + result.status + '.');
+        if(result.status === 'available') return showAvailable(result.manifest);
+        visible('updateNotification', false);
+        if(result.status === 'current') show('You’re up to date', 'Checked ' + new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) + '.', 'good');
+        else if(result.status === 'not-due') show('Automatic checks are off', 'Press the button to check now.');
+        else show('No update found', 'Nothing has been published for this panel yet.');
+      } catch(error) {
+        busy = false;
+        setButton('Try again', false);
+        log(detail(error), 'ERROR');
+        show('Couldn’t check for updates', /rate limit/i.test(error.message)
+          ? 'GitHub has had too many checks from this network. Try again in an hour.'
+          : 'Check the internet connection. The rest of the panel still works.', 'bad');
+      }
     }
-    el('updateVersions').textContent = 'Installed ' + packageInfo.version;
-    var prefs = runtime.readPreferences(); el('automaticUpdatesEnabled').checked = prefs.automaticUpdatesEnabled; el('updateChannel').value = prefs.updateChannel;
-    function savePrefs() {var value = runtime.readPreferences(); value.automaticUpdatesEnabled = el('automaticUpdatesEnabled').checked; value.updateChannel = el('updateChannel').value; value.ignoredVersion = null; runtime.writePreferences(value);}
-    el('automaticUpdatesEnabled').addEventListener('change', savePrefs); el('updateChannel').addEventListener('change', savePrefs);
-    el('btnCheckUpdates').addEventListener('click', function() {check(true);});
-    el('btnUpdateLater').addEventListener('click', function() {actions(false, false); status('Reminder postponed until the next scheduled check.');});
-    el('btnSkipUpdate').addEventListener('click', function() {var value = runtime.readPreferences(); value.ignoredVersion = current.version; runtime.writePreferences(value); actions(false, false); visible('updateNotification', false); status('Version ' + current.version + ' will be skipped.');});
-    el('btnUpdateNow').addEventListener('click', async function() {
-      log('Download requested for version ' + current.version + '.');
-      actions(false, false); visible('updateProgress', true); status('Downloading update…');
+    async function update() {
+      if(busy || !available) return;
+      var manifest = available;
+      busy = true;
+      setButton('Updating…', true);
+      el('updateProgress').value = 0;
+      visible('updateProgress', true);
+      show('Downloading version ' + manifest.version + '…', '');
+      var stage = 'download';
       try {
-        downloaded = await runtime.downloadUpdate(current, function(received, total) {el('updateProgress').value = total ? Math.min(100, received / total * 100) : 0; status('Downloading update… ' + received + (total ? ' / ' + total + ' bytes' : ' bytes'));});
-        visible('updateProgress', false); actions(false, true); el('updateRestartPrompt').textContent = 'Please save all work, and close Illustrator. PowerShell will then install the update. Do not close the PowerShell window.'; visible('updateRestartPrompt', true); status('Update verified. Save your work before installing.'); log('Download completed and passed SHA-256 verification.');
-      } catch(error) {log('Update download failed: ' + (error && error.stack ? error.stack : String(error)), 'ERROR'); visible('updateProgress', false); visible('updateRestartPrompt', false); status(/verification/i.test(error.message) ? 'Package verification failed. Nothing was installed.' : 'Download failed. Nothing was installed.');}
+        var packagePath = await runtime.downloadUpdate(manifest, function(received, total) {
+          el('updateProgress').value = total ? Math.min(100, received / total * 100) : 0;
+        });
+        log('Downloaded and verified.');
+        stage = 'install';
+        show('Installing…', 'Nearly done.');
+        // Lets the text above appear before the files are written.
+        await new Promise(function(resolve) {setTimeout(resolve, 60);});
+        var result = runtime.installUpdate(packagePath, manifest, extensionPath);
+        log('Installed ' + manifest.version + ' in ' + result.installPath + (result.movedToUserFolder ? ' (the shared folder is read-only for this Windows user).' : '.'));
+        writePending({version: manifest.version, restartNeeded: result.restartNeeded});
+        if(result.movedToUserFolder) {
+          busy = false; available = null;
+          visible('updateProgress', false);
+          return showPending();
+        }
+        // Forget the old modules, then load the new panel in place.
+        Object.keys(require.cache || {}).forEach(function(key) {if(key.indexOf(extensionPath) === 0) delete require.cache[key];});
+        root.location.reload();
+      } catch(error) {
+        busy = false;
+        visible('updateProgress', false);
+        log(detail(error), 'ERROR');
+        setButton('Try again', true);
+        if(stage === 'install') show('The update could not be installed', 'Your current version was kept. Details are under Options and log.', 'bad');
+        else show('The download did not finish', /verification|size/i.test(error.message) ? 'The file arrived damaged, so nothing was changed. Try again.' : 'Nothing was changed. Check the internet connection and try again.', 'bad');
+      }
+    }
+    // After an update: says so once, or asks for the restart it still needs.
+    function showPending() {
+      var pending = readPending();
+      if(!pending) return false;
+      visible('updateNotes', false);
+      if(pending.version !== installed) {
+        show('Restart Illustrator to finish', 'Version ' + pending.version + ' is installed and opens the next time Illustrator starts.', 'warn');
+        visible('updateNotification', true);
+        setButton('Check for updates', false);
+        return true;
+      }
+      writePending(null);
+      visible('updateNotification', false);
+      show('Updated to version ' + installed, pending.restartNeeded ? 'Restart Illustrator when it suits you, to finish the last part.' : 'You can keep working.', 'good');
+      setButton('Check for updates', false);
+      return true;
+    }
+
+    versions();
+    var prefs = runtime.readPreferences();
+    el('automaticUpdatesEnabled').checked = prefs.automaticUpdatesEnabled;
+    el('updateChannel').value = prefs.updateChannel;
+    function savePrefs() {
+      var value = runtime.readPreferences();
+      value.automaticUpdatesEnabled = el('automaticUpdatesEnabled').checked;
+      value.updateChannel = el('updateChannel').value;
+      value.ignoredVersion = null;
+      runtime.writePreferences(value);
+    }
+    el('automaticUpdatesEnabled').addEventListener('change', savePrefs);
+    el('updateChannel').addEventListener('change', savePrefs);
+    button.addEventListener('click', function() {if(available) update(); else check(true);});
+    if(el('updateNotes')) el('updateNotes').addEventListener('click', function(event) {
+      event.preventDefault();
+      if(!available) return;
+      if(root.cep && root.cep.util) root.cep.util.openURLInDefaultBrowser(available.releaseNotesUrl);
+      else root.open(available.releaseNotesUrl, '_blank');
     });
-    el('btnInstallUpdate').addEventListener('click', async function() {
-      if(root.confirm && !root.confirm('Please save all work, and close Illustrator. PowerShell will then install the update. Do not close the PowerShell window.')) {log('Installation cancelled so the operator can save their work.'); return;}
-      try {var needsElevation = process.platform === 'win32' && /^c:\\program files(?: \(x86\))?\\/i.test(extensionPath); log('Handing the verified package to the installer.'); if(needsElevation) {status('Waiting for the Windows UAC prompt…'); log('Requesting Windows administrator approval.');} await runtime.launchUpdater(downloaded, current, extensionPath); actions(false, false); el('updateRestartPrompt').textContent = 'Please save all work, and close Illustrator. PowerShell will then install the update. Do not close the PowerShell window.'; visible('updateRestartPrompt', true); status('Close Illustrator and follow the progress in the PowerShell window.'); log('Installer started; waiting for Illustrator to close.');}
-      catch(error) {log('Installation handoff failed: ' + (error && error.stack ? error.stack : String(error)), 'ERROR'); status('Installation handoff failed. Nothing was replaced.');}
-    });
-    setTimeout(function() {check(false, true);}, 1500);
+    setButton('Check for updates', false);
+    if(!showPending()) setTimeout(function() {check(false);}, 1500);
   }
   root.SignaramaUpdaterUI = {init: init};
   document.addEventListener('DOMContentLoaded', init);

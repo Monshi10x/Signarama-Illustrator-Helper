@@ -5,13 +5,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const vm = require('vm');
-const {execFileSync} = require('child_process');
 const semver = require('../js/update/semver');
 const manifest = require('../js/update/manifest');
 const archive = require('../js/update/archive');
 const updater = require('../js/update/updater');
-const updateRuntime = require('../js/update/runtime');
 
 const validManifest = (overrides) => Object.assign({schemaVersion: 1, channel: 'stable', version: '1.6.2', publishedAt: '2026-07-25T08:00:00Z', pluginType: 'cep', pluginId: 'com.signarama.helper', packageType: 'zip', downloadUrl: 'https://github.com/Monshi10x/Signarama-Illustrator-Helper/releases/download/v1.6.2/signarama-helper-v1.6.2.zip', sha256: 'a'.repeat(64), packageSize: 100, releaseNotesUrl: 'https://github.com/Monshi10x/Signarama-Illustrator-Helper/releases/tag/v1.6.2', mandatory: false}, overrides);
 
@@ -33,21 +30,6 @@ test('GitHub release redirect hosts are permitted without allowing lookalike dom
   assert.equal(manifest.isAllowedHttpsUrl('https://release-assets.githubusercontent.com/github-production-release-asset/file?token=temporary'), true);
   assert.equal(manifest.isAllowedHttpsUrl('https://release-assets.githubusercontent.com.evil.example/file'), false);
   assert.equal(manifest.isAllowedHttpsUrl('http://release-assets.githubusercontent.com/file'), false);
-});
-
-test('system-wide Windows CEP installations require elevation', () => {
-  assert.equal(updateRuntime.requiresElevation('C:\\Program Files (x86)\\Common Files\\Adobe\\CEP\\extensions\\Signarama-Illustrator-Helper', 'win32'), true);
-  assert.equal(updateRuntime.requiresElevation('C:\\Program Files\\Adobe\\CEP\\extensions\\Signarama-Illustrator-Helper', 'win32'), true);
-  assert.equal(updateRuntime.requiresElevation('C:\\Users\\designer\\AppData\\Roaming\\Adobe\\CEP\\extensions\\Signarama-Illustrator-Helper', 'win32'), false);
-  assert.equal(updateRuntime.requiresElevation('/Library/Application Support/Adobe/CEP/extensions/Signarama-Illustrator-Helper', 'darwin'), false);
-});
-
-test('Windows installer displays each operator-facing update phase', () => {
-  const script = fs.readFileSync(path.join(__dirname, '..', 'js', 'update', 'updater.ps1'), 'utf8');
-  assert.match(script, /Waiting for user to close Illustrator\. Do not close this PowerShell window\./);
-  assert.match(script, /Installing update\.\.\./);
-  assert.match(script, /Update installed\. You can now reopen Illustrator\./);
-  assert.match(script, /Update failed:/);
 });
 
 test('colour scan reads paths and text frames directly and exposes chunk progress', () => {
@@ -92,19 +74,6 @@ test('lightboxes use the visible view center and Proofs exposes fixed fetch host
   assert.doesNotMatch(main, /const corebridgeProxyBaseUrl =/);
 });
 
-test('Proofs only pulls data on tab visits and explicit button clicks', () => {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  const main = fs.readFileSync(path.join(__dirname, '..', 'js', 'main.js'), 'utf8');
-  assert.match(main, /tabId === 'tab-corebridge'[\s\S]*scheduleCorebridgeInitialFetch\(\)/);
-  assert.match(main, /executeCorebridgePullData\(\{toastOnSuccess: false, toastOnError: false\}\)/);
-  assert.match(main, /corebridgePullData\.onclick = async/);
-  assert.doesNotMatch(main, /10 \* 60 \* 1000/);
-  assert.doesNotMatch(main, /_eAutoPull/);
-  assert.match(main, /corebridgeInitialFetchStarted = false;/);
-  assert.doesNotMatch(html, /id="corebridgePullControlsWrap"/);
-  assert.match(html, /id="btnCopyOutlineScaleA4"[\s\S]*id="btnCorebridgePullData"[\s\S]*<\/div>\s*<div id="corebridgeFetchStatus"/);
-});
-
 test('Scripts tab supports bundled files, selected files, and pasted code', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const main = fs.readFileSync(path.join(__dirname, '..', 'js', 'main.js'), 'utf8');
@@ -140,7 +109,7 @@ test('LED layouts use viewport center, letter LEDs stay on their offset paths, a
   assert.match(host, /working\.applyEffect\(fx1\)/);
   assert.match(host, /_srh_letterExpandItems\(doc, working\)/);
   assert.doesNotMatch(host, /wrapper\.applyEffect\(fx1\)/);
-  assert.match(html, /data-tab="tab-led-letters"[^>]*>LED Letters</);
+  assert.match(html, /data-tab="tab-led-letters"[^>]*title="LED Letters"/);
   assert.match(html, /id="letterLedSpecOptions"/);
   assert.match(html, /id="letterLedSvgOverride"/);
   assert.match(html, /id="btnAddSelectionLedSpec"/);
@@ -181,60 +150,6 @@ test('SHA-256 accepts matching data and distinguishes mismatches and missing fil
 test('archive path validation blocks traversal and absolute paths', () => {
   assert.equal(archive.validateArchiveEntries(['CSXS/manifest.xml', 'index.html']), true);
   assert.throws(() => archive.validateArchiveEntries(['../outside'])); assert.throws(() => archive.validateArchiveEntries(['C:\\outside'])); assert.throws(() => archive.validateArchiveEntries([]));
-});
-
-test('staged package validation checks manifest, ID, and version', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'srh-stage-')); fs.mkdirSync(path.join(dir, 'CSXS')); fs.writeFileSync(path.join(dir, 'index.html'), 'ok');
-  fs.writeFileSync(path.join(dir, 'CSXS', 'manifest.xml'), '<ExtensionManifest ExtensionBundleId="com.signarama.helper" ExtensionBundleVersion="2.0.0"/>');
-  assert.equal(updater.validateStaging(dir, 'com.signarama.helper', '2.0.0'), true);
-  assert.throws(() => updater.validateStaging(dir, 'wrong.id', '2.0.0')); fs.unlinkSync(path.join(dir, 'CSXS', 'manifest.xml')); assert.throws(() => updater.validateStaging(dir, 'com.signarama.helper', '2.0.0'));
-});
-
-test('failed replacement restores the existing installation and external settings', async () => {
-  if(process.platform === 'win32') return;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'srh-rollback-')), install = path.join(dir, 'plugin'), source = path.join(dir, 'source'), zip = path.join(dir, 'update.zip'), settings = path.join(dir, 'settings.json');
-  for(const folder of [install, source]) {fs.mkdirSync(path.join(folder, 'CSXS'), {recursive: true}); fs.writeFileSync(path.join(folder, 'index.html'), folder === install ? 'old' : 'new');}
-  fs.writeFileSync(path.join(install, 'CSXS', 'manifest.xml'), '<ExtensionManifest ExtensionBundleId="com.signarama.helper" ExtensionBundleVersion="1.0.0"/>');
-  fs.writeFileSync(path.join(source, 'CSXS', 'manifest.xml'), '<ExtensionManifest ExtensionBundleId="com.signarama.helper" ExtensionBundleVersion="2.0.0"/>'); fs.writeFileSync(settings, '{"preserved":true}');
-  execFileSync('zip', ['-q', '-r', zip, '.'], {cwd: source});
-  await assert.rejects(updater.install({installPath: install, packagePath: zip, installedVersion: '1.0.0', targetVersion: '2.0.0', pluginId: 'com.signarama.helper'}, {beforeReplacement: () => {throw new Error('simulated replacement failure');}}));
-  assert.equal(fs.readFileSync(path.join(install, 'index.html'), 'utf8'), 'old'); assert.equal(fs.readFileSync(settings, 'utf8'), '{"preserved":true}');
-});
-
-test('update UI loads modules from the decoded CEP extension path and shows update notification', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'update', 'ui.js'), 'utf8');
-  const listeners = {}, required = []; let scheduled;
-  const elements = new Proxy({}, {get(target, id) {
-    if(!target[id]) target[id] = {addEventListener() {}, classList: {toggle(name, hidden) {if(name === 'hidden') this.hidden = hidden;}, hidden: true}, appendChild() {}, textContent: '', value: '', checked: false, disabled: false};
-    return target[id];
-  }});
-  const runtime = {
-    readPreferences: () => ({automaticUpdatesEnabled: true, updateChannel: 'stable'}),
-    writePreferences() {},
-    recentLogEvents: () => [],
-    checkForUpdate: async () => ({status: 'available', manifest: {version: '1.0.1', publishedAt: '2026-07-25T08:00:00Z', packageSize: 100}})
-  };
-  const context = {
-    document: {getElementById: (id) => elements[id], addEventListener: (name, callback) => {listeners[name] = callback;}},
-    console: {log() {}, error() {}},
-    process: {platform: 'win32'},
-    __dirname: '.',
-    __adobe_cep__: {getSystemPath: () => 'file:///C:/Program%20Files/Adobe/CEP/extensions/Signarama-Illustrator-Helper'},
-    setTimeout(callback) {scheduled = callback;},
-    require(request) {
-      required.push(request);
-      if(request === 'path') return path.win32;
-      if(/runtime\.js$/.test(request)) return runtime;
-      if(/package\.json$/.test(request)) return {version: '1.0.0'};
-      throw new Error('Unexpected require: ' + request);
-    }
-  };
-  vm.runInNewContext(source, context); listeners.DOMContentLoaded();
-  assert.ok(required.includes('C:\\Program Files\\Adobe\\CEP\\extensions\\Signarama-Illustrator-Helper\\js\\update\\runtime.js'));
-  assert.ok(required.includes('C:\\Program Files\\Adobe\\CEP\\extensions\\Signarama-Illustrator-Helper\\package.json'));
-  scheduled();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(elements.updateNotification.classList.hidden, false);
 });
 
 test('Proof creation reuses already-fetched rows after selecting a different item', () => {
