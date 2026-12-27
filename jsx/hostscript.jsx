@@ -2022,3181 +2022,552 @@ function signarama_helper_applyBleed(topMm, leftMm, bottomMm, rightMm, excludeCl
  * - Optionally duplicates original into top layer "cutline" with no fill and 'Cut Contour' spot stroke
  * Args: JSON string {"offsetMm":number, "createCutline":boolean, "outlineText":boolean, "outlineStroke":boolean, "autoWeld":boolean, "autoCloseOpenPaths":boolean}
  */
-function signarama_helper_applyPathBleed(jsonStr) {
-  var doc = app.activeDocument;
-  if(!doc) {return "No document.";}
-  if(!doc.selection || doc.selection.length === 0) {return "Select at least one item.";}
+/* ---------------- Bleed + Cutline ----------------
+ * How it works, and why it is fast:
+ * - Everything is done on copies. The originals only move to the hidden
+ *   "original" layer at the end, so a failure leaves the artwork as it was.
+ * - Selecting items is what is slow in Illustrator (~35 ms each), so all shapes
+ *   get their offset effect first, then ONE parent group is selected and
+ *   expanded once. The same goes for outlining strokes and for welding.
+ * - Illustrator always fits a gradient to its shape, so a bigger shape stretches
+ *   it, and it ignores a gradient position set by script (it even reports the
+ *   one you set). What does work is moving the colour stops inwards, which puts
+ *   every colour inside the cutline back where the designer had it.
+ */
+var _SRH_FX_WELD = '<LiveEffect name="Adobe Pathfinder"><Dict data="B TrapConvertCustom 0 R TrapMaxTint 1 I Command 0 B ConvertCustom 1 R Mix 0.5 R TrapAspect 1 B ExtractUnpainted 1 R Precision 10 R TrapTint 0.4 R TrapThickness 0.25 B TrapReverse 0 B RemovePoints 1 R TrapTintTolerance 0.05"/></LiveEffect>';
 
+function _srh_bleedOffsetEffect(offsetPt) {
+  return '<LiveEffect name="Adobe Offset Path"><Dict data="R ofst ' + Number(offsetPt) + ' I jntp 2 R mlim 10 "/></LiveEffect>';
+}
+
+function _srh_getCutContourColor(doc) {
+  var spot = null;
+  try {spot = doc.spots.getByName('Cut Contour');} catch(_eSpotGet) {spot = null;}
+  if(!spot) {
+    spot = doc.spots.add();
+    spot.name = 'Cut Contour';
+    spot.colorType = ColorModel.SPOT;
+    var magenta = new CMYKColor();
+    magenta.cyan = 0; magenta.magenta = 100; magenta.yellow = 0; magenta.black = 0;
+    spot.color = magenta;
+  }
+  var color = new SpotColor();
+  color.spot = spot;
+  color.tint = 100;
+  return color;
+}
+
+// Paths and compound paths inside an item, front to back.
+function _srh_bleedLeaves(item, out) {
+  out = out || [];
+  var type = item.typename;
+  if(type === 'PathItem' || type === 'CompoundPathItem') out.push(item);
+  else if(type === 'GroupItem') {
+    for(var i = 0; i < item.pageItems.length; i++) _srh_bleedLeaves(item.pageItems[i], out);
+  }
+  return out;
+}
+
+function _srh_bleedSubpaths(leaf) {
+  if(leaf.typename !== 'CompoundPathItem') return [leaf];
+  var out = [];
+  for(var i = 0; i < leaf.pathItems.length; i++) out.push(leaf.pathItems[i]);
+  return out;
+}
+
+function _srh_bleedPaint(leaf) {
+  var path = leaf;
+  if(leaf.typename === 'CompoundPathItem') {
+    if(!leaf.pathItems.length) return {filled: false, stroked: false, gradient: false, open: false};
+    path = leaf.pathItems[0];
+  }
+  var paint = {filled: !!path.filled, stroked: !!path.stroked && Number(path.strokeWidth) > 0, gradient: false, open: false, dashed: false};
+  if(paint.filled) {
+    try {paint.gradient = path.fillColor.typename === 'GradientColor';} catch(_ePaint0) { }
+  }
+  if(paint.stroked) {
+    try {paint.dashed = path.strokeDashes.length > 0;} catch(_ePaint1) { }
+  }
+  if(leaf.typename === 'PathItem') paint.open = !path.closed;
+  return paint;
+}
+
+function _srh_bleedClipPath(group) {
+  for(var i = 0; i < group.pageItems.length; i++) {
+    var item = group.pageItems[i];
+    if(item.typename === 'PathItem' && item.clipping) return item;
+    if(item.typename === 'CompoundPathItem' && item.pathItems.length && item.pathItems[0].clipping) return item;
+  }
+  return null;
+}
+
+function _srh_bleedReadPoints(path) {
+  var out = [];
+  var points = path.pathPoints;
+  for(var i = 0; i < points.length; i++) {
+    var p = points[i];
+    out.push([p.anchor, p.leftDirection, p.rightDirection]);
+  }
+  return out;
+}
+
+function _srh_bleedWritePoints(path, points) {
+  while(path.pathPoints.length < points.length) path.pathPoints.add();
+  while(path.pathPoints.length > points.length) path.pathPoints[path.pathPoints.length - 1].remove();
+  for(var i = 0; i < points.length; i++) {
+    var p = path.pathPoints[i];
+    p.anchor = points[i][0];
+    p.leftDirection = points[i][1];
+    p.rightDirection = points[i][2];
+  }
+  path.closed = true;
+}
+
+// Gives a clipping path the outline of "source". False if it can't be done.
+function _srh_bleedReshapeMask(source, mask) {
+  var from = _srh_bleedSubpaths(source);
+  var to = _srh_bleedSubpaths(mask);
+  if(!from.length || (from.length > 1 && mask.typename === 'PathItem')) return false;
+  while(to.length < from.length) {
+    to[0].duplicate(mask, ElementPlacement.PLACEATEND);
+    to = _srh_bleedSubpaths(mask);
+  }
+  while(to.length > from.length) {
+    to[to.length - 1].remove();
+    to = _srh_bleedSubpaths(mask);
+  }
+  for(var i = 0; i < from.length; i++) {
+    _srh_bleedWritePoints(to[i], _srh_bleedReadPoints(from[i]));
+    if(from.length > 1) {
+      try {to[i].polarity = from[i].polarity;} catch(_ePolarity) { }
+    }
+  }
+  return true;
+}
+
+// Where a shape starts and ends along its gradient: [min, max], measured in
+// the gradient's own space, so rotated artwork works too.
+function _srh_bleedGradientExtent(leaf, color) {
+  var m = color.matrix;
+  var a = m.mValueA, b = m.mValueB, c = m.mValueC, d = m.mValueD;
+  var det = a * d - b * c;
+  if(!det) return null;
+  var angle = Number(color.angle || 0) * Math.PI / 180;
+  // Weights that turn a page point straight into a distance along the gradient.
+  var wx = (Math.cos(angle) * d - Math.sin(angle) * b) / det;
+  var wy = (Math.sin(angle) * a - Math.cos(angle) * c) / det;
+  var shift = -(wx * m.mValueTX + wy * m.mValueTY);
+  function along(p) {return wx * p[0] + wy * p[1] + shift;}
+  var min = Number.MAX_VALUE, max = -Number.MAX_VALUE;
+  function add(v) {if(v < min) min = v; if(v > max) max = v;}
+  var paths = _srh_bleedSubpaths(leaf);
+  for(var i = 0; i < paths.length; i++) {
+    var points = _srh_bleedReadPoints(paths[i]);
+    for(var j = 0; j < points.length; j++) {
+      var next = points[(j + 1) % points.length];
+      var p0 = along(points[j][0]), p1 = along(points[j][2]), p2 = along(next[1]), p3 = along(next[0]);
+      add(p0);
+      if((p1 - p0) * (p1 - p3) <= 0 && (p2 - p0) * (p2 - p3) <= 0) continue;
+      // The curve may reach past its ends: find where it turns.
+      var qa = -p0 + 3 * p1 - 3 * p2 + p3, qb = 2 * (p0 - 2 * p1 + p2), qc = p1 - p0;
+      var roots = [];
+      if(Math.abs(qa) < 1e-9) {if(qb) roots.push(-qc / qb);}
+      else {
+        var disc = qb * qb - 4 * qa * qc;
+        if(disc >= 0) roots.push((-qb + Math.sqrt(disc)) / (2 * qa), (-qb - Math.sqrt(disc)) / (2 * qa));
+      }
+      for(var r = 0; r < roots.length; r++) {
+        var t = roots[r], v = 1 - t;
+        if(t > 0 && t < 1) add(v * v * v * p0 + 3 * v * v * t * p1 + 3 * v * t * t * p2 + t * t * t * p3);
+      }
+    }
+  }
+  return max > min ? [min, max] : null;
+}
+
+// Moves the colour stops of an enlarged shape so its gradient looks the same as
+// on the original shape. False if this gradient can't be matched.
+function _srh_bleedKeepGradient(doc, original, enlarged, cache) {
+  var before = _srh_bleedSubpaths(original)[0].fillColor;
+  var target = _srh_bleedSubpaths(enlarged)[0];
+  var after = target.fillColor;
+  if(before.typename !== 'GradientColor' || after.typename !== 'GradientColor') return false;
+  var oldLength = Number(before.length), newLength = Number(after.length), start = 0;
+  if(!(oldLength > 0) || !(newLength > 0)) return false;
+  var source = before.gradient;
+  if(source.type === GradientType.RADIAL) {
+    // The middle stays put and only the radius grows.
+    if(Math.abs(before.origin[0] - after.origin[0]) + Math.abs(before.origin[1] - after.origin[1]) > Math.max(2, oldLength * 0.05)) return false;
+  } else {
+    var oldExtent = _srh_bleedGradientExtent(original, before);
+    var newExtent = _srh_bleedGradientExtent(enlarged, after);
+    if(!oldExtent || !newExtent) return false;
+    // The usual case: the gradient spans the shape. Otherwise it was set by
+    // hand, and Illustrator scales it along with the shape.
+    var oldSpan = oldExtent[1] - oldExtent[0], newSpan = newExtent[1] - newExtent[0];
+    var oldStart = oldExtent[0], newStart = newExtent[0];
+    if(Math.abs(oldSpan - oldLength) > Math.max(0.5, oldLength * 0.005)) {
+      var angle = Number(before.angle || 0) * Math.PI / 180;
+      oldStart = before.origin[0] * Math.cos(angle) + before.origin[1] * Math.sin(angle);
+      newStart = after.origin[0] * Math.cos(angle) + after.origin[1] * Math.sin(angle);
+    } else {
+      oldLength = oldSpan;
+      newLength = newSpan;
+    }
+    start = oldStart - newStart;
+  }
+  var stops = source.gradientStops, moved = [], i;
+  for(i = 0; i < stops.length; i++) {
+    var at = (Number(stops[i].rampPoint) / 100 * oldLength + start) / newLength * 100;
+    moved.push(Math.round(Math.max(0, Math.min(100, at)) * 1000) / 1000);
+  }
+  var key = source.name + '|' + moved.join(',');
+  var gradient = cache[key];
+  if(!gradient) {
+    gradient = doc.gradients.add();
+    gradient.type = source.type;
+    while(gradient.gradientStops.length < stops.length) gradient.gradientStops.add();
+    for(i = 0; i < stops.length; i++) {
+      var stop = gradient.gradientStops[i];
+      stop.color = stops[i].color;
+      stop.midPoint = stops[i].midPoint;
+      try {stop.opacity = stops[i].opacity;} catch(_eOpacity) { }
+    }
+    // Last stop first: a stop can't be moved past the one after it.
+    for(i = stops.length - 1; i >= 0; i--) gradient.gradientStops[i].rampPoint = moved[i];
+    cache[key] = gradient;
+  }
+  // Changing the gradient in the colour that is there keeps its rotation.
+  after.gradient = gradient;
+  var parts = _srh_bleedSubpaths(enlarged);
+  for(i = 0; i < parts.length; i++) parts[i].fillColor = after;
+  return true;
+}
+
+function _srh_bleedUnion(bounds, more) {
+  if(!more || more.length !== 4) return bounds;
+  if(!bounds) return [more[0], more[1], more[2], more[3]];
+  return [Math.min(bounds[0], more[0]), Math.max(bounds[1], more[1]), Math.max(bounds[2], more[2]), Math.min(bounds[3], more[3])];
+}
+
+// True when any two shapes may touch, going by their bounds. Welding is only
+// needed then.
+function _srh_bleedAnyOverlap(leaves) {
+  if(leaves.length < 2) return false;
+  var boxes = [];
+  for(var i = 0; i < leaves.length; i++) boxes.push(leaves[i].geometricBounds);
+  boxes.sort(function(a, b) {return a[0] - b[0];});
+  for(var j = 0; j < boxes.length; j++) {
+    for(var k = j + 1; k < boxes.length && boxes[k][0] <= boxes[j][2]; k++) {
+      if(boxes[k][3] <= boxes[j][1] && boxes[k][1] >= boxes[j][3]) return true;
+    }
+  }
+  return false;
+}
+
+function _srh_bleedCommandOn(doc, group, command) {
+  if(!group.pageItems.length) return;
+  doc.selection = null;
+  group.selected = true;
+  command();
+  doc.selection = null;
+}
+
+function signarama_helper_applyPathBleed(jsonStr) {
+  if(!app.documents.length) return 'No document.';
+  var doc = app.activeDocument;
   var args = {};
-  try {args = JSON.parse(String(jsonStr));} catch(e) {args = {};}
+  try {args = JSON.parse(String(jsonStr));} catch(_eArgs) {args = {};}
+  function flag(name, fallback) {return (typeof args[name] === 'undefined') ? fallback : !!args[name];}
+  var createCutline = flag('createCutline', false);
+  var outlineText = flag('outlineText', true);
+  var outlineStroke = flag('outlineStroke', true);
+  var autoWeld = flag('autoWeld', true);
+  var autoClose = flag('autoCloseOpenPaths', true);
+  var weedBorder = flag('weedBorder', false);
+  var weedMm = Number(args.weedOffsetMm);
+  if(!isFinite(weedMm) || weedMm < 0) weedMm = 3;
   var offsetMm = Number(args.offsetMm || 0);
-  var createCutline = !!args.createCutline;
-  var outlineText = (typeof args.outlineText === 'undefined') ? true : !!args.outlineText;
-  var outlineStroke = (typeof args.outlineStroke === 'undefined') ? true : !!args.outlineStroke;
-  var autoWeld = (typeof args.autoWeld === 'undefined') ? true : !!args.autoWeld;
-  var autoCloseOpenPaths = (typeof args.autoCloseOpenPaths === 'undefined') ? true : !!args.autoCloseOpenPaths;
+  if(!(offsetMm >= 0)) return 'Error: The bleed amount must be 0 mm or more.';
+  if(!offsetMm && !createCutline && !weedBorder) return 'Error: Enter a bleed amount above 0 mm.';
+
+  var selection = _srh_selectionArray(doc);
+  if(!selection.length) return 'No selection. Select the artwork first.';
+  if(typeof selection[0].typename === 'undefined' || selection[0].typename === 'TextRange') return 'No artwork selected. Finish editing the text, then select it with the Selection tool.';
 
   var offsetPt = _srh_mm2ptDoc(offsetMm);
-  if(!(offsetPt > 0)) {return "Offset amount must be > 0 mm.";}
-  var forceBleedSolidRedTest = false;
-  var forceBleedStopTest2080 = false;
-  var forceSolidPrimeBeforeGradientAssign = false;
-  var pathBleedDebugVerbose = true;
-  var drawGradientStopDebugLines = false;
-  var _pathBleedLogLines = [];
-  function _pathBleedWithDbg(msg) {
-    if(!_pathBleedLogLines || !_pathBleedLogLines.length) return msg;
-    return msg + '\n' + _pathBleedLogLines.join('\n');
+  var weedPt = _srh_mm2ptDoc(weedMm);
+  var counts = {items: 0, noOutline: 0, text: 0, clip: 0};
+  var units = [];
+  var sources = [];
+  var work = [];       // everything made so far, removed again on failure
+  var previousLayer = doc.activeLayer;
+  var previousAlerts = app.userInteractionLevel;
+
+  function addWork(layer, name) {
+    var group = layer.groupItems.add();
+    group.name = name;
+    work.push(group);
+    return group;
   }
-
-  function _getOrCreateCutContourSpot() {
-    var spot = null;
-    try {spot = doc.spots.getByName("Cut Contour");} catch(eGet) { }
-    if(!spot) {
-      try {
-        spot = doc.spots.add();
-        spot.name = "Cut Contour";
-      } catch(eAdd) { }
-    }
-    if(spot) {
-      try {spot.colorType = ColorModel.SPOT;} catch(eType) { }
-      var cmyk = new CMYKColor();
-      cmyk.cyan = 0;
-      cmyk.magenta = 100;
-      cmyk.yellow = 0;
-      cmyk.black = 0;
-      try {spot.color = cmyk;} catch(eColor) { }
-    }
-    return spot;
+  function usable(item) {
+    try {return !item.locked && !item.hidden && !item.guides;} catch(_eUsable) {return true;}
   }
-
-  function _getCutContourSpotColor() {
-    var spot = _getOrCreateCutContourSpot();
-    if(!spot) return null;
-    var sc = new SpotColor();
-    sc.spot = spot;
-    sc.tint = 100;
-    return sc;
-  }
-
-  function _setCutlineStyleOnItem(it, opts) {
-    opts = opts || {};
-    var doOutlineText = (typeof opts.outlineText === 'undefined') ? true : !!opts.outlineText;
-    var doOutlineStroke = (typeof opts.outlineStroke === 'undefined') ? false : !!opts.outlineStroke;
-    try {
-      if(it.typename === "PathItem") {
-        if(doOutlineStroke && it.stroked) {
-          try {
-            var prevSel0 = doc.selection;
-            doc.selection = null;
-            it.selected = true;
-            _expandSelection();
-            doc.selection = prevSel0;
-          } catch(_eOlStroke0) { }
-        }
-        try {it.filled = false;} catch(_ePf0) { }
-        try {it.stroked = true;} catch(_ePs0) { }
-        try {it.strokeWidth = _srh_pxStrokeDoc(1);} catch(_eSw0) { }
-        var sc = _getCutContourSpotColor();
-        if(sc) {
-          try {it.strokeColor = sc;} catch(_eSc0) { }
-        } else {
-          try {
-            var c = new RGBColor();
-            c.red = 255; c.green = 0; c.blue = 255;
-            it.strokeColor = c;
-          } catch(_eRgb0) { }
-        }
-      } else if(it.typename === "CompoundPathItem") {
-        for(var i = 0; i < it.pathItems.length; i++) {_setCutlineStyleOnItem(it.pathItems[i], opts);}
-      } else if(it.typename === "GroupItem") {
-        var items = [];
-        for(var j = 0; j < it.pageItems.length; j++) items.push(it.pageItems[j]);
-        for(var k = 0; k < items.length; k++) _setCutlineStyleOnItem(items[k], opts);
-      } else if(it.typename === "TextFrame") {
-        if(doOutlineText) {
-          try {
-            var outlined = it.createOutline();
-            try {it.remove();} catch(_eTrm0) { }
-            _setCutlineStyleOnItem(outlined, opts);
-          } catch(_eTxtOutline0) { }
-        } else {
-          try {it.filled = false;} catch(_eTf0) { }
-          try {it.stroked = true;} catch(_eTs0) { }
-          try {it.strokeWidth = _srh_pxStrokeDoc(1);} catch(_eTw0) { }
-          var tsc = _getCutContourSpotColor();
-          if(tsc) {
-            try {it.strokeColor = tsc;} catch(_eTsc0) { }
-          }
-        }
-      } else {
-        // Ignore unsupported
-      }
-    } catch(e) { }
-  }
-
-  function _runOnSelection(items, fn) {
-    if(!items) return false;
-    var list = (items instanceof Array) ? items : [items]; // PathItem has its own .length (path length), so test for a real array
-    if(!list.length) return false;
-    var prevSel = null;
-    try {prevSel = doc.selection;} catch(_eS0) {prevSel = null;}
-    try {doc.selection = null;} catch(_eS1) { }
-    try {
-      for(var i = 0; i < list.length; i++) {
-        try {list[i].selected = true;} catch(_eSelOne) { }
-      }
-      fn();
-      return true;
-    } catch(_eRun) {
-      return false;
-    } finally {
-      try {doc.selection = null;} catch(_eS2) { }
-      try {if(prevSel) doc.selection = prevSel;} catch(_eS3) { }
-    }
-  }
-
-  function _expandSelection() {
-    try {app.executeMenuCommand('expandStyle');} catch(_eEx1) { }
-    try {app.executeMenuCommand('expand');} catch(_eEx2) { }
-  }
-
-  function _outlineTextInContainer(container) {
-    if(!container) return;
-    try {
-      var tfs = container.textFrames;
-      for(var i = tfs.length - 1; i >= 0; i--) {
-        try {tfs[i].createOutline();} catch(_eTxt0) { }
-      }
-    } catch(_eTxt1) { }
-  }
-
-  function _outlineStrokeInContainer(container) {
-    if(!container) return;
-    var targets = [];
-    var stack = [];
-    try {stack.push(container);} catch(_eOs0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eOs1) {tn = '';}
-      if(tn === 'PathItem') {
-        var hasStroke = false;
-        try {hasStroke = !!cur.stroked && Number(cur.strokeWidth || 0) > 0;} catch(_eOs2) {hasStroke = false;}
-        if(hasStroke) targets.push(cur);
-        continue;
-      }
-      if(tn === 'CompoundPathItem') {
-        var compoundHasStroke = false;
-        try {
-          if(cur.pathItems && cur.pathItems.length) {
-            for(var cpi = 0; cpi < cur.pathItems.length; cpi++) {
-              var cp = cur.pathItems[cpi];
-              if(cp && cp.stroked && Number(cp.strokeWidth || 0) > 0) {
-                compoundHasStroke = true;
-                break;
-              }
-            }
-          }
-        } catch(_eOs3) {compoundHasStroke = false;}
-        if(compoundHasStroke) {
-          targets.push(cur);
-          continue;
-        }
-      }
-      try {
-        if(cur.pageItems && cur.pageItems.length) {
-          for(var i = 0; i < cur.pageItems.length; i++) stack.push(cur.pageItems[i]);
-        }
-      } catch(_eOs4) { }
-    }
-    _pathBleedDebug('outline-stroke | strategy=expand-stroked-targets | count=' + targets.length);
-    if(!targets.length) return;
-    _runOnSelection(targets, function() {
-      var outlineCommand = _srh_outlineStrokeSelection();
-      _pathBleedDebug('outline-stroke | command=' + (outlineCommand || 'none') + ' | result=' + (outlineCommand ? 'OK' : 'FAILED'));
-      _expandSelection();
-    });
-  }
-
-  function _getMaxStrokeWidthInContainer(container) {
-    if(!container) return 0;
-    var maxStroke = 0;
-    var stack = [];
-    try {stack.push(container);} catch(_eGms0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eGms1) {tn = '';}
-      if(tn === 'PathItem') {
-        try {
-          if(cur.stroked) {
-            var sw = Number(cur.strokeWidth || 0);
-            if(sw > maxStroke) maxStroke = sw;
-          }
-        } catch(_eGms2) { }
-      }
-      try {
-        if(cur.pageItems && cur.pageItems.length) {
-          for(var i = 0; i < cur.pageItems.length; i++) stack.push(cur.pageItems[i]);
-        }
-      } catch(_eGms3) { }
-    }
-    return maxStroke;
-  }
-
-  function _collectNativePathRoots(container) {
-    var out = [];
-    if(!container) return out;
-    var stack = [];
-    try {stack.push(container);} catch(_eCnpr0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eCnpr1) {tn = ''; }
-      if(tn === 'CompoundPathItem') {
-        out.push(cur);
-        continue;
-      }
-      if(tn === 'PathItem') {
-        var hasCompound = false;
-        try {
-          var p = cur.parent;
-          var guard = 0;
-          while(p && guard < 100) {
-            guard++;
-            if(String(p.typename || '') === 'CompoundPathItem') {hasCompound = true; break;}
-            p = p.parent;
-          }
-        } catch(_eCnpr2) {hasCompound = false; }
-        if(!hasCompound) out.push(cur);
-      }
-      try {
-        if(cur.pageItems && cur.pageItems.length) {
-          for(var i = 0; i < cur.pageItems.length; i++) stack.push(cur.pageItems[i]);
-        }
-      } catch(_eCnpr3) { }
-    }
-    return out;
-  }
-
-  function _getOffsetJoinInfoFromItem(item) {
-    var info = {joinType: 2, joinName: 'miter', miterLimit: 180};
-    if(!item) return info;
-    try {
-      var sj = item.strokeJoin;
-      var sjText = String(sj || '').toLowerCase();
-      if(sjText.indexOf('round') >= 0) {
-        info.joinType = 1;
-        info.joinName = 'round';
-      } else if(sjText.indexOf('bevel') >= 0) {
-        info.joinType = 0;
-        info.joinName = 'bevel';
-      } else {
-        info.joinType = 2;
-        info.joinName = 'miter';
-      }
-    } catch(_eGoji0) { }
-    try {
-      var ml = Number(item.strokeMiterLimit || 0);
-      if(ml > 0) info.miterLimit = ml;
-    } catch(_eGoji1) { }
-    return info;
-  }
-
-  function _replaceContainerWithItems(container, items, label) {
-    if(!container || !items || !items.length) return 0;
-    var moved = 0;
-    try {
-      var existing = [];
-      for(var i = 0; i < container.pageItems.length; i++) existing.push(container.pageItems[i]);
-      for(var e = 0; e < existing.length; e++) {
-        try {existing[e].remove();} catch(_eRci0) { }
-      }
-    } catch(_eRci1) { }
-    for(var j = 0; j < items.length; j++) {
-      var it = items[j];
-      if(!it || it === container) continue;
-      try {
-        it.move(container, ElementPlacement.PLACEATEND);
-        moved++;
-      } catch(_eRci2) { }
-    }
-    _pathBleedDebug('replace container ' + (label || '') + ' | moved=' + moved);
-    return moved;
-  }
-
-  function _closeOpenPathsInContainer(container, label) {
-    if(!container) return 0;
-    var changed = 0;
-    var stack = [];
-    try {stack.push(container);} catch(_eCp0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eCp1) {tn = '';}
-      if(tn === 'PathItem') {
-        var isClosed = true;
-        try {isClosed = !!cur.closed;} catch(_eCp2) {isClosed = true;}
-        if(!isClosed) {
-          try {cur.closed = true; changed++;} catch(_eCp3) { }
-        }
-      }
-      try {
-        if(cur.pageItems && cur.pageItems.length) {
-          for(var i = 0; i < cur.pageItems.length; i++) stack.push(cur.pageItems[i]);
-        }
-      } catch(_eCp4) { }
-    }
-    if(changed > 0) _pathBleedDebug('auto-close open paths | ' + (label || 'container') + ' | closed=' + changed);
-    return changed;
-  }
-
-  // Preserve inner subpaths for compound paths (do not delete holes).
-  // Retained as a no-op for compatibility with prior call sites/log parsing.
-  function _removeNegativeContoursInCompounds(container) {
-    return 0;
-  }
-
-  function _applyOffsetToContainer(container, ofst, opts) {
-    if(!container) return false;
-    opts = opts || {};
-    var offsetJoinType = (typeof opts.joinType === 'number') ? opts.joinType : 0;
-    var offsetMiterLimit = (typeof opts.miterLimit === 'number' && opts.miterLimit > 0) ? opts.miterLimit : 180;
-    _pathBleedDebug('offset START | ofst=' + _fmtNum3(ofst) + ' | container=' + _itemRef(container));
-    function _safeBounds(it) {
-      var b0 = null;
-      try {b0 = it.visibleBounds;} catch(_eOb0) {b0 = null;}
-      if(!b0 || b0.length !== 4) {
-        try {b0 = it.geometricBounds;} catch(_eOb1) {b0 = null;}
-      }
-      return (b0 && b0.length === 4) ? [Number(b0[0]), Number(b0[1]), Number(b0[2]), Number(b0[3])] : null;
-    }
-    function _boundsChanged(a, b) {
-      if(!a || !b || a.length !== 4 || b.length !== 4) return false;
-      var eps = 0.25;
-      for(var iB = 0; iB < 4; iB++) {
-        if(Math.abs(Number(a[iB]) - Number(b[iB])) > eps) return true;
-      }
-      return false;
-    }
-    function _expectedOffsetBounds(b, d) {
-      if(!b || b.length !== 4) return null;
-      var dd = Number(d || 0);
-      return [Number(b[0]) - dd, Number(b[1]) + dd, Number(b[2]) + dd, Number(b[3]) - dd];
-    }
-    function _boundsDelta(a, b) {
-      if(!a || !b || a.length !== 4 || b.length !== 4) return '[n/a]';
-      return '[' +
-        _fmtNum3(Number(b[0]) - Number(a[0])) + ',' +
-        _fmtNum3(Number(b[1]) - Number(a[1])) + ',' +
-        _fmtNum3(Number(b[2]) - Number(a[2])) + ',' +
-        _fmtNum3(Number(b[3]) - Number(a[3])) + ']';
-    }
-    function _boundsErr(expected, actual) {
-      if(!expected || !actual || expected.length !== 4 || actual.length !== 4) return '[n/a]';
-      return '[' +
-        _fmtNum3(Number(actual[0]) - Number(expected[0])) + ',' +
-        _fmtNum3(Number(actual[1]) - Number(expected[1])) + ',' +
-        _fmtNum3(Number(actual[2]) - Number(expected[2])) + ',' +
-        _fmtNum3(Number(actual[3]) - Number(expected[3])) + ']';
-    }
-    function _hasCompoundAncestorLocal(it) {
-      var p = null;
-      var guard = 0;
-      try {p = it.parent;} catch(_eHcaL0) {p = null;}
-      while(p && guard < 100) {
-        guard++;
-        try {if(String(p.typename || '') === 'CompoundPathItem') return true;} catch(_eHcaL1) { }
-        try {p = p.parent;} catch(_eHcaL2) {p = null;}
-      }
-      return false;
-    }
-    function _collectOffsetTargets(root) {
-      var out = [];
-      if(!root) return out;
-      var st = [];
-      try {st.push(root);} catch(_eCot0) { }
-      while(st.length) {
-        var cur = st.pop();
-        if(!cur) continue;
-        var tn = '';
-        try {tn = String(cur.typename || '');} catch(_eCot1) {tn = '';}
-        if(tn === 'CompoundPathItem') {
-          out.push(cur);
-          continue;
-        }
-        if(tn === 'PathItem' && !_hasCompoundAncestorLocal(cur)) {
-          out.push(cur);
-        }
-        _pushGradientChildren(cur, st);
-      }
-      return out;
-    }
-    function _hasNonNativeDescendant(root) {
-      if(!root) return false;
-      var stN = [];
-      try {stN.push(root);} catch(_eNnD0) { }
-      while(stN.length) {
-        var itN = stN.pop();
-        if(!itN) continue;
-        try {if(String(itN.typename || '') === 'NonNativeItem') return true;} catch(_eNnD1) { }
-        _pushGradientChildren(itN, stN);
-      }
-      return false;
-    }
-    function _logDescendantsBounds(label, root) {
-      if(!root) return;
-      var st2 = [];
-      var idx = 0;
-      try {st2.push(root);} catch(_eObL0) { }
-      while(st2.length && idx < 60) {
-        var it2 = st2.pop();
-        if(!it2) continue;
-        idx++;
-        var t2 = '';
-        try {t2 = String(it2.typename || '');} catch(_eObL1) {t2 = '';}
-        if(t2 === 'GroupItem' || t2 === 'CompoundPathItem' || t2 === 'PathItem' || t2 === 'NonNativeItem') {
-          _pathBleedDebug('offset ' + label + ' | ' + _itemRef(it2));
-        }
-        try {
-          if(it2.pageItems && it2.pageItems.length) {
-            for(var pp = 0; pp < it2.pageItems.length; pp++) st2.push(it2.pageItems[pp]);
-          }
-        } catch(_eObL2) { }
-      }
-    }
-    var beforeBounds = _safeBounds(container);
-    var expectedBounds = _expectedOffsetBounds(beforeBounds, ofst);
-    var nativeTargets = _collectOffsetTargets(container);
-    var hasNonNative = _hasNonNativeDescendant(container);
-    var skipExpandForNonNative = hasNonNative;
-    _pathBleedDebug(
-      'offset mode | strategy=live-effect | targets=' + nativeTargets.length +
-      ' | hasNonNative=' + (hasNonNative ? 'yes' : 'no') +
-      ' | skipExpand=' + (skipExpandForNonNative ? 'yes' : 'no')
-    );
-    _pathBleedDebug(
-      'offset expect | before=' + _fmtBounds4(beforeBounds) +
-      ' | expected=' + _fmtBounds4(expectedBounds) +
-      ' | ofst=' + _fmtNum3(ofst)
-    );
-    _logDescendantsBounds('desc-before', container);
-
-    var fx1 = '<LiveEffect name="Adobe Offset Path"><Dict data="R ofst ' + Number(ofst) + ' I jntp ' + Number(offsetJoinType) + ' R mlim ' + Number(offsetMiterLimit) + '"/></LiveEffect>';
-    var fx2 = '<LiveEffect name="Adobe Offset Path"><Dict data="R mlim ' + Number(offsetMiterLimit) + ' R ofst ' + Number(ofst) + ' I jntp ' + Number(offsetJoinType) + '"/></LiveEffect>';
-    var applied = false;
-    try {
-      container.applyEffect(fx1);
-      applied = true;
-      _pathBleedDebug('offset applyEffect fx1 on container OK');
-    } catch(_eFxA) {
-      try {
-        container.applyEffect(fx2);
-        applied = true;
-        _pathBleedDebug('offset applyEffect fx2 on container OK');
-      } catch(_eFxB) { }
-    }
-    if(applied) {
-      if(skipExpandForNonNative) {
-        _pathBleedDebug('offset expand selection SKIP | reason=non-native-content');
-      } else {
-        _runOnSelection(container, function() {_expandSelection();});
-        _pathBleedDebug('offset expand selection OK | target=container');
-      }
-    }
-
-    var afterContainerBounds = _safeBounds(container);
-    var changedByContainer = _boundsChanged(beforeBounds, afterContainerBounds);
-    var changedAny = false;
-    if(changedByContainer) changedAny = true;
-    _pathBleedDebug(
-      'offset container-result | before=' + _fmtBounds4(beforeBounds) +
-      ' | after=' + _fmtBounds4(afterContainerBounds) +
-      ' | delta=' + _boundsDelta(beforeBounds, afterContainerBounds) +
-      ' | errVsExpected=' + _boundsErr(expectedBounds, afterContainerBounds) +
-      ' | changed=' + (changedByContainer ? 'yes' : 'no')
-    );
-    _logDescendantsBounds('desc-after-container', container);
-
-    var forcedApplied = 0;
-    if(!changedByContainer && nativeTargets.length) {
-      for(var nt = 0; nt < nativeTargets.length; nt++) {
-        var t = nativeTargets[nt];
-        if(!t) continue;
-        var tb = _safeBounds(t);
-        var used = '';
-        try {
-          t.applyEffect(fx1);
-          used = 'fx1';
-          forcedApplied++;
-        } catch(_eFxT0) {
-          try {
-            t.applyEffect(fx2);
-            used = 'fx2';
-            forcedApplied++;
-          } catch(_eFxT1) { }
-        }
-        var ta = _safeBounds(t);
-        var itemChanged = _boundsChanged(tb, ta);
-        if(itemChanged) changedAny = true;
-        _pathBleedDebug(
-          'offset target-result | idx=' + nt +
-          ' | item=' + _itemRef(t) +
-          ' | effect=' + (used || 'none') +
-          ' | before=' + _fmtBounds4(tb) +
-          ' | after=' + _fmtBounds4(ta) +
-          ' | delta=' + _boundsDelta(tb, ta) +
-          ' | changed=' + (itemChanged ? 'yes' : 'no')
-        );
-      }
-      if(forcedApplied > 0) {
-        if(skipExpandForNonNative) {
-          _pathBleedDebug('offset forced expand SKIP | reason=non-native-content');
-        } else {
-          _runOnSelection(nativeTargets, function() {_expandSelection();});
-          _pathBleedDebug('offset forced expand OK | target=native-targets');
-        }
-      }
-    }
-
-    var afterBounds = _safeBounds(container);
-    if(_boundsChanged(beforeBounds, afterBounds)) changedAny = true;
-    _pathBleedDebug(
-      'offset summary | before=' + _fmtBounds4(beforeBounds) +
-      ' | after=' + _fmtBounds4(afterBounds) +
-      ' | delta=' + _boundsDelta(beforeBounds, afterBounds) +
-      ' | errVsExpected=' + _boundsErr(expectedBounds, afterBounds) +
-      ' | applied=' + (applied ? 'yes' : 'no') +
-      ' | forcedApplied=' + forcedApplied +
-      ' | geometryChanged=' + (changedAny ? 'yes' : 'no')
-    );
-    _logDescendantsBounds('desc-after-offset', container);
-    _pathBleedDebug('offset END | applied=' + ((applied || forcedApplied > 0) ? 'yes' : 'no') + ' | geometryChanged=' + (changedAny ? 'yes' : 'no'));
-    return {applied: (applied || forcedApplied > 0), changed: changedAny};
-  }
-
-  function _countPathLikeItems(container) {
-    if(!container) return 0;
-    var count = 0;
-    try {count += (container.pathItems ? container.pathItems.length : 0);} catch(_eC0) { }
-    try {
-      var compounds = container.compoundPathItems;
-      if(compounds && compounds.length) {
-        for(var i = 0; i < compounds.length; i++) {
-          try {count += compounds[i].pathItems.length;} catch(_eC1) {count++;}
-        }
-      }
-    } catch(_eC2) { }
-    return count;
-  }
-
-  function _isLinearGradient(gc) {
-    if(!_isGradientColor(gc)) return false;
-    try {
-      var gt = gc.gradient && gc.gradient.type;
-      return String(gt) === String(GradientType.LINEAR) || String(gt).toLowerCase().indexOf('linear') >= 0;
-    } catch(_eGl0) {return false;}
-  }
-
-  function _isRadialGradient(gc) {
-    if(!_isGradientColor(gc)) return false;
-    try {
-      var gt = gc.gradient && gc.gradient.type;
-      return String(gt) === String(GradientType.RADIAL) || String(gt).toLowerCase().indexOf('radial') >= 0;
-    } catch(_eGl1) {return false;}
-  }
-
-  function _isFreeformGradient(gc) {
-    if(!gc) return false;
-    try {
-      var tn = String(gc.typename || '').toLowerCase();
-      if(tn.indexOf('freeform') >= 0) return true;
-    } catch(_eGl2) { }
-    try {
-      if(gc.gradient && typeof gc.gradient.type !== 'undefined') {
-        var gt = String(gc.gradient.type).toLowerCase();
-        if(gt.indexOf('freeform') >= 0) return true;
-      }
-    } catch(_eGl3) { }
-    return false;
-  }
-
-  function _isGradientLikeColor(gc) {
-    return _isGradientColor(gc) || _isFreeformGradient(gc);
-  }
-
-  function _getCompensatableGradientMode(gc) {
-    if(_isLinearGradient(gc)) return 'linear';
-    if(_isRadialGradient(gc)) return 'radial';
-    if(_isFreeformGradient(gc)) return 'freeform'; // Freeform follows radial compensation path.
-    return '';
-  }
-
-  function _pathBleedDebug(msg) {
-    if(!pathBleedDebugVerbose) return;
-    try {$.writeln('[SRH][pathBleed] ' + msg);} catch(_eDbgPb0) { }
-    try {_pathBleedLogLines.push('[SRH][pathBleed] ' + msg);} catch(_eDbgPb1) { }
-  }
-  var _gradientCloneCache = {};
-
-  function _isGradientColor(gc) {
-    return !!(gc && gc.typename === 'GradientColor');
-  }
-
-  function _fmtNum3(v) {
-    var n = Number(v);
-    if(!isFinite(n)) return 'NaN';
-    return String(Math.round(n * 1000) / 1000);
-  }
-
-  function _fmtPoint(pt) {
-    if(!pt || pt.length < 2) return '[n/a]';
-    return '[' + _fmtNum3(pt[0]) + ', ' + _fmtNum3(pt[1]) + ']';
-  }
-
-  function _fmtBounds4(b) {
-    if(!b || b.length !== 4) return '[n/a]';
-    return '[' + _fmtNum3(b[0]) + ',' + _fmtNum3(b[1]) + ',' + _fmtNum3(b[2]) + ',' + _fmtNum3(b[3]) + ']';
-  }
-
-  function _itemRef(it) {
-    if(!it) return 'null-item';
-    var tn = 'Item';
-    var nm = '';
-    var lyr = '';
-    var ptn = '';
-    var pnm = '';
-    var vb = null;
-    try {tn = String(it.typename || 'Item');} catch(_eIr0) { }
-    try {nm = String(it.name || '');} catch(_eIr1) {nm = '';}
-    try {if(it.layer) lyr = String(it.layer.name || '');} catch(_eIr2) {lyr = '';}
-    try {if(it.parent) ptn = String(it.parent.typename || '');} catch(_eIr3) {ptn = '';}
-    try {if(it.parent) pnm = String(it.parent.name || '');} catch(_eIr4) {pnm = '';}
-    try {vb = it.visibleBounds;} catch(_eIr5) {vb = null;}
-    return tn +
-      (nm ? (' "' + nm + '"') : '') +
-      (lyr ? (' @layer=' + lyr) : '') +
-      (ptn ? (' @parent=' + ptn + (pnm ? (':' + pnm) : '')) : '') +
-      ' @vb=' + _fmtBounds4(vb);
-  }
-
-  function _getGradientItemLabel(it) {
-    if(!it) return 'UnknownItem';
-    var tn = 'Item';
-    var nm = '';
-    try {tn = String(it.typename || 'Item');} catch(_eLbl0) { }
-    try {nm = String(it.name || '');} catch(_eLbl1) {nm = '';}
-    if(nm) return tn + ' "' + nm + '"';
-    return tn;
-  }
-
-  function _hasAncestorNamed(item, ancestorName) {
-    if(!item || !ancestorName) return false;
-    var p = null;
-    try {p = item.parent;} catch(_eHan0) {p = null;}
-    var guard = 0;
-    while(p && guard < 200) {
-      guard++;
-      try {
-        if(String(p.name || '') === ancestorName) return true;
-      } catch(_eHan1) { }
-      try {p = p.parent;} catch(_eHan2) {p = null;}
-    }
-    return false;
-  }
-
-  function _itemHasFreeformLike(item) {
-    if(!item) return false;
-    var stack = [];
-    try {stack.push(item);} catch(_eFfLike0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      try {
-        if(String(cur.typename || '') === 'NonNativeItem') return true;
-      } catch(_eFfLike1) { }
-      try {
-        var gf = _getGradientColorForKind(cur, 'fill');
-        if(_isFreeformGradient(gf)) return true;
-      } catch(_eFfLike2) { }
-      try {
-        var gs = _getGradientColorForKind(cur, 'stroke');
-        if(_isFreeformGradient(gs)) return true;
-      } catch(_eFfLike3) { }
-      _pushGradientChildren(cur, stack);
-    }
-    return false;
-  }
-
-  function _selectionHasFreeformLike(selItems) {
-    if(!selItems || !selItems.length) return false;
-    for(var i = 0; i < selItems.length; i++) {
-      if(_itemHasFreeformLike(selItems[i])) return true;
-    }
-    return false;
-  }
-
-  function _countNonNativeItems(root) {
-    if(!root) return 0;
-    var count = 0;
-    var stack = [];
-    try {stack.push(root);} catch(_eCntNn0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      try {if(String(cur.typename || '') === 'NonNativeItem') count++;} catch(_eCntNn1) { }
-      _pushGradientChildren(cur, stack);
-    }
-    return count;
-  }
-
-  function _scanForNonNative(root, label) {
-    var count = 0;
-    if(!root) return count;
-    var stack = [];
-    try {stack.push(root);} catch(_eScanNn0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eScanNn1) {tn = '';}
-      if(tn === 'NonNativeItem') {
-        count++;
-        _pathBleedDebug('non-native scan ' + (label || '') + ' | found | ' + _itemRef(cur));
-      }
-      _pushGradientChildren(cur, stack);
-    }
-    _pathBleedDebug('non-native scan ' + (label || '') + ' | count=' + count);
-    return count;
-  }
-
-  function _describeGradientType(gc) {
-    if(!gc) return 'none';
-    var colorTn = '';
-    var gradTn = '';
-    var gradType = '';
-    try {colorTn = String(gc.typename || '');} catch(_eDgt0) {colorTn = '';}
-    try {if(gc.gradient) gradTn = String(gc.gradient.typename || '');} catch(_eDgt1) {gradTn = '';}
-    try {if(gc.gradient && typeof gc.gradient.type !== 'undefined') gradType = String(gc.gradient.type);} catch(_eDgt2) {gradType = '';}
-    var mode = 'unknown';
-    if(_isLinearGradient(gc)) mode = 'linear';
-    else if(_isRadialGradient(gc)) mode = 'radial';
-    else if(_isFreeformGradient(gc)) mode = 'freeform';
-    return 'mode=' + mode +
-      ' colorType=' + (colorTn || 'n/a') +
-      ' gradType=' + (gradType || 'n/a') +
-      ' gradObjType=' + (gradTn || 'n/a');
-  }
-
-  function _logSelectionGradientKinds(selItems, label) {
-    if(!pathBleedDebugVerbose) return;
-    var stack = [];
-    var seen = 0;
-    if(selItems && selItems.length) {
-      for(var i = 0; i < selItems.length; i++) stack.push(selItems[i]);
-    }
-    _pathBleedDebug('selection-gradient-kinds START ' + (label || 'selection') + ' | roots=' + (selItems ? selItems.length : 0));
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      seen++;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eLsg0) {tn = '';}
-      var fillDesc = 'none';
-      var strokeDesc = 'none';
-      try {fillDesc = _describeGradientType(_getGradientColorForKind(cur, 'fill'));} catch(_eLsg1) {fillDesc = 'error';}
-      try {strokeDesc = _describeGradientType(_getGradientColorForKind(cur, 'stroke'));} catch(_eLsg2) {strokeDesc = 'error';}
-      _pathBleedDebug('selection-gradient-kinds item | ' + _itemRef(cur) + ' | fill{' + fillDesc + '} | stroke{' + strokeDesc + '}');
-      if(tn === 'NonNativeItem') {
-        _pathBleedDebug('selection-gradient-kinds item | NonNativeItem detected');
-      }
-      _pushGradientChildren(cur, stack);
-    }
-    _pathBleedDebug('selection-gradient-kinds END ' + (label || 'selection') + ' | scanned=' + seen);
-  }
-
-  function _logGradientStateForItem(it, label) {
-    if(!it) return;
-    function _logOne(kind) {
-      var gc = _getGradientColorForKind(it, kind);
-      if(!_isGradientColor(gc)) return;
-      var angle = 0;
-      var len = 0;
-      var origin = null;
-      try {angle = Number(gc.angle || 0);} catch(_eLgs0) {angle = 0;}
-      try {len = Number(gc.length || 0);} catch(_eLgs1) {len = 0;}
-      try {if(gc.origin && gc.origin.length >= 2) origin = [Number(gc.origin[0]), Number(gc.origin[1])];} catch(_eLgs2) {origin = null;}
-      _pathBleedDebug(
-        'state ' + (label || 'item') +
-        ' | ' + kind +
-        ' | ' + _itemRef(it) +
-        ' | gradient=' + (_getGradientName(gc) || '(unnamed)') +
-        ' | stopCount=' + _getGradientStopCount(gc) +
-        ' | stops=' + _formatStops(_readGradientStopRampPoints(gc)) +
-        ' | angle=' + _fmtNum3(angle) +
-        ' | origin=' + _fmtPoint(origin) +
-        ' | length=' + _fmtNum3(len)
-      );
-    }
-    _logOne('fill');
-    _logOne('stroke');
-  }
-
-  function _logContainerState(container, label) {
-    if(!pathBleedDebugVerbose || !container) return;
-    var stack = [];
-    var total = 0;
-    var gradCount = 0;
-    try {stack.push(container);} catch(_eLcs0) { }
-    _pathBleedDebug('container-scan START ' + (label || '') + ' | root=' + _itemRef(container));
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      total++;
-      var hadGrad = false;
-      var gf = _getGradientColorForKind(cur, 'fill');
-      var gs = _getGradientColorForKind(cur, 'stroke');
-      if(_isGradientColor(gf) || _isGradientColor(gs)) {
-        hadGrad = true;
-        gradCount++;
-        _logGradientStateForItem(cur, label || 'scan');
-      } else {
-        _pathBleedDebug('state ' + (label || 'scan') + ' | no-gradient | ' + _itemRef(cur));
-      }
-      _pushGradientChildren(cur, stack);
-    }
-    _pathBleedDebug('container-scan END ' + (label || '') + ' | totalItems=' + total + ' | gradientItems=' + gradCount);
-  }
-
-  function _auditStructure(container, label) {
-    if(!container) return;
-    var stack = [];
-    var total = 0;
-    var typeCounts = {};
-    var snapshotNamed = 0;
-    var nonNative = 0;
-    try {stack.push(container);} catch(_eAud0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      total++;
-      var tn = '';
-      var nm = '';
-      try {tn = String(cur.typename || 'Unknown');} catch(_eAud1) {tn = 'Unknown';}
-      try {nm = String(cur.name || '');} catch(_eAud2) {nm = '';}
-      try {typeCounts[tn] = (typeCounts[tn] || 0) + 1;} catch(_eAud3) { }
-      if(tn === 'NonNativeItem') nonNative++;
-      if(nm && nm.indexOf('SRH_ORIGINAL_SNAPSHOT') >= 0) snapshotNamed++;
-      _pushGradientChildren(cur, stack);
-    }
-    var parts = [];
-    for(var k in typeCounts) {
-      if(typeCounts.hasOwnProperty(k)) parts.push(k + '=' + typeCounts[k]);
-    }
-    _pathBleedDebug(
-      'structure audit ' + (label || '') +
-      ' | total=' + total +
-      ' | nonNative=' + nonNative +
-      ' | snapshotNamed=' + snapshotNamed +
-      ' | types{' + parts.join(', ') + '}'
-    );
-
-    // Show snapshot nesting chain details (why multiple SRH_ORIGINAL_SNAPSHOT groups exist).
-    var sst = [];
-    var sidx = 0;
-    try {sst.push(container);} catch(_eAudS0) { }
-    while(sst.length && sidx < 30) {
-      var si = sst.pop();
-      if(!si) continue;
-      var snm = '';
-      try {snm = String(si.name || '');} catch(_eAudS1) {snm = '';}
-      if(snm && snm.indexOf('SRH_ORIGINAL_SNAPSHOT') >= 0) {
-        _pathBleedDebug('structure snapshot ' + (label || '') + ' | ' + _itemRef(si));
-      }
-      sidx++;
-      _pushGradientChildren(si, sst);
-    }
-  }
-
-  function _collectPathMetrics(container) {
-    var out = [];
-    if(!container) return out;
-    var stack = [];
-    var idx = 0;
-    try {stack.push(container);} catch(_ePm0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_ePm1) {tn = '';}
-      if(tn === 'PathItem' || tn === 'CompoundPathItem') {
-        var b = null;
-        try {b = cur.visibleBounds;} catch(_ePm2) {b = null;}
-        if(!b || b.length !== 4) {try {b = cur.geometricBounds;} catch(_ePm3) {b = null;} }
-        if(b && b.length === 4) {
-          var w = Number(b[2]) - Number(b[0]);
-          var h = Number(b[1]) - Number(b[3]);
-          out.push({
-            key: idx + ':' + tn,
-            ref: _itemRef(cur),
-            b: [Number(b[0]), Number(b[1]), Number(b[2]), Number(b[3])],
-            w: w,
-            h: h
-          });
-          idx++;
-        }
-      }
-      _pushGradientChildren(cur, stack);
-    }
-    return out;
-  }
-
-  function _logPathMetrics(label, rows) {
-    rows = rows || [];
-    _pathBleedDebug('path-metrics ' + (label || '') + ' | count=' + rows.length);
-    for(var i = 0; i < rows.length && i < 40; i++) {
-      var r = rows[i];
-      _pathBleedDebug(
-        'path-metrics ' + (label || '') +
-        ' | ' + r.key +
-        ' | w=' + _fmtNum3(r.w) +
-        ' | h=' + _fmtNum3(r.h) +
-        ' | b=' + _fmtBounds4(r.b) +
-        ' | ' + r.ref
-      );
-    }
-  }
-
-  function _logPathMetricsDelta(beforeRows, afterRows, label) {
-    beforeRows = beforeRows || [];
-    afterRows = afterRows || [];
-    var maxN = (beforeRows.length > afterRows.length) ? beforeRows.length : afterRows.length;
-    _pathBleedDebug('path-metrics delta ' + (label || '') + ' | before=' + beforeRows.length + ' | after=' + afterRows.length);
-    for(var i = 0; i < maxN && i < 40; i++) {
-      var b = (i < beforeRows.length) ? beforeRows[i] : null;
-      var a = (i < afterRows.length) ? afterRows[i] : null;
-      if(!b || !a) {
-        _pathBleedDebug('path-metrics delta ' + (label || '') + ' | idx=' + i + ' | paired=no');
-        continue;
-      }
-      _pathBleedDebug(
-        'path-metrics delta ' + (label || '') +
-        ' | idx=' + i +
-        ' | dw=' + _fmtNum3(a.w - b.w) +
-        ' | dh=' + _fmtNum3(a.h - b.h) +
-        ' | before=' + _fmtBounds4(b.b) +
-        ' | after=' + _fmtBounds4(a.b)
-      );
-    }
-  }
-
-  function _pruneCutlineContainer(container) {
-    if(!container) return 0;
-    var removed = 0;
-
-    function _walk(it) {
-      if(!it) return;
-      var tn = '';
-      try {tn = String(it.typename || '');} catch(_ePr0) {tn = '';}
-      if(tn === 'GroupItem') {
-        var kids = [];
-        try {
-          if(it.pageItems && it.pageItems.length) {
-            for(var i = 0; i < it.pageItems.length; i++) kids.push(it.pageItems[i]);
-          }
-        } catch(_ePr1) { }
-        for(var k = 0; k < kids.length; k++) _walk(kids[k]);
-        var leftCount = 0;
-        try {leftCount = it.pageItems ? Number(it.pageItems.length || 0) : 0;} catch(_ePr2) {leftCount = 0;}
-        if(leftCount === 0) {
-          try {it.remove(); removed++;} catch(_ePr3) { }
-        }
+  // Splits a selected item into the pieces that each get their own bleed.
+  function collect(item, itemIndex) {
+    var type = item.typename;
+    if(type === 'PathItem' || type === 'CompoundPathItem') units.push({kind: 'path', source: item, item: itemIndex});
+    else if(type === 'TextFrame') {
+      units.push({kind: outlineText ? 'text' : 'copy', source: item, item: itemIndex});
+      if(!outlineText) counts.text++;
+    } else if(type === 'GroupItem') {
+      if(item.clipped) {
+        var clip = _srh_bleedClipPath(item);
+        units.push({kind: clip ? 'clip' : 'copy', source: item, item: itemIndex});
+        if(!clip) counts.noOutline++;
         return;
       }
-      if(tn === 'PathItem' || tn === 'CompoundPathItem') {
-        return;
+      for(var i = 0; i < item.pageItems.length; i++) {
+        if(usable(item.pageItems[i])) collect(item.pageItems[i], itemIndex);
       }
-      try {
-        _pathBleedDebug('cutline prune remove | ' + _itemRef(it));
-        it.remove();
-        removed++;
-      } catch(_ePr4) { }
-    }
-
-    _walk(container);
-    _pathBleedDebug('cutline prune summary | removed=' + removed);
-    return removed;
-  }
-
-  // Rebuild a container so it contains only duplicated PathItems at its root.
-  function _extractPathOnlySources(container, label) {
-    if(!container) return 0;
-    var layerRef = null;
-    try {layerRef = container.layer;} catch(_eExtP0) {layerRef = null;}
-    if(!layerRef) return 0;
-    var tmp = null;
-    try {
-      tmp = layerRef.groupItems.add();
-      tmp.name = 'SRH_PATH_ONLY_TMP__' + String(new Date().getTime());
-    } catch(_eExtP1) {tmp = null;}
-    if(!tmp) return 0;
-
-    var copied = 0;
-    var st = [];
-    try {st.push(container);} catch(_eExtP2) { }
-    while(st.length) {
-      var cur = st.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eExtP3) {tn = '';}
-      if(tn === 'PathItem') {
-        try {
-          var dup = cur.duplicate(tmp, ElementPlacement.PLACEATEND);
-          try {dup.clipping = false;} catch(_eExtP4) { }
-          copied++;
-        } catch(_eExtP5) { }
-      }
-      _pushGradientChildren(cur, st);
-    }
-
-    var removed = 0;
-    try {
-      var kids = [];
-      for(var i = 0; i < container.pageItems.length; i++) kids.push(container.pageItems[i]);
-      for(var k = 0; k < kids.length; k++) {
-        try {kids[k].remove(); removed++;} catch(_eExtP6) { }
-      }
-    } catch(_eExtP7) { }
-
-    var moved = 0;
-    try {
-      var tmpKids = [];
-      for(var t = 0; t < tmp.pageItems.length; t++) tmpKids.push(tmp.pageItems[t]);
-      for(var m = 0; m < tmpKids.length; m++) {
-        try {tmpKids[m].move(container, ElementPlacement.PLACEATEND); moved++;} catch(_eExtP8) { }
-      }
-    } catch(_eExtP9) { }
-    try {tmp.remove();} catch(_eExtP10) { }
-
-    _pathBleedDebug(
-      'path-only extract ' + (label || '') +
-      ' | copied=' + copied +
-      ' | removed=' + removed +
-      ' | moved=' + moved
-    );
-    return moved;
-  }
-
-  function _extractNativePathSources(container, label) {
-    if(!container) return 0;
-    var layerRef = null;
-    try {layerRef = container.layer;} catch(_eExt0) {layerRef = null;}
-    if(!layerRef) return 0;
-    var tmp = null;
-    try {
-      tmp = layerRef.groupItems.add();
-      tmp.name = 'SRH_NATIVE_TMP__' + String(new Date().getTime());
-    } catch(_eExt1) {tmp = null;}
-    if(!tmp) return 0;
-
-    function _hasCompoundAncestor(it) {
-      var p = null;
-      var guard = 0;
-      try {p = it.parent;} catch(_eExt2) {p = null;}
-      while(p && guard < 100) {
-        guard++;
-        try {if(String(p.typename || '') === 'CompoundPathItem') return true;} catch(_eExt3) { }
-        try {p = p.parent;} catch(_eExt4) {p = null;}
-      }
-      return false;
-    }
-
-    var copied = 0;
-    var st = [];
-    try {st.push(container);} catch(_eExt5) { }
-    while(st.length) {
-      var cur = st.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eExt6) {tn = '';}
-      if(tn === 'CompoundPathItem') {
-        try {cur.duplicate(tmp, ElementPlacement.PLACEATEND); copied++;} catch(_eExt7) { }
-      } else if(tn === 'PathItem') {
-        if(!_hasCompoundAncestor(cur)) {
-          try {cur.duplicate(tmp, ElementPlacement.PLACEATEND); copied++;} catch(_eExt8) { }
-        }
-      }
-      _pushGradientChildren(cur, st);
-    }
-
-    var removed = 0;
-    try {
-      var kids = [];
-      for(var i = 0; i < container.pageItems.length; i++) kids.push(container.pageItems[i]);
-      for(var k = 0; k < kids.length; k++) {
-        try {kids[k].remove(); removed++;} catch(_eExt9) { }
-      }
-    } catch(_eExt10) { }
-
-    var moved = 0;
-    try {
-      var tmpKids = [];
-      for(var t = 0; t < tmp.pageItems.length; t++) tmpKids.push(tmp.pageItems[t]);
-      for(var m = 0; m < tmpKids.length; m++) {
-        try {tmpKids[m].move(container, ElementPlacement.PLACEATEND); moved++;} catch(_eExt11) { }
-      }
-    } catch(_eExt12) { }
-    try {tmp.remove();} catch(_eExt13) { }
-
-    _pathBleedDebug(
-      'native extract ' + (label || '') +
-      ' | copied=' + copied +
-      ' | removed=' + removed +
-      ' | moved=' + moved
-    );
-    return moved;
-  }
-
-  function _hasCompoundAncestor(it) {
-    var p = null;
-    var guard = 0;
-    try {p = it.parent;} catch(_eHca0) {p = null;}
-    while(p && guard < 100) {
-      guard++;
-      try {if(String(p.typename || '') === 'CompoundPathItem') return true;} catch(_eHca1) { }
-      try {p = p.parent;} catch(_eHca2) {p = null;}
-    }
-    return false;
-  }
-
-  function _duplicateNativePathsFromItem(src, targetContainer, label, opts) {
-    if(!src || !targetContainer) return 0;
-    opts = opts || {};
-    var doOutlineText = (typeof opts.outlineText === 'undefined') ? false : !!opts.outlineText;
-    var copied = 0;
-    var stack = [];
-    try {stack.push(src);} catch(_eDupNp0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eDupNp1) {tn = '';}
-      if(tn === 'CompoundPathItem') {
-        try {
-          cur.duplicate(targetContainer, ElementPlacement.PLACEATEND);
-          copied++;
-          _pathBleedDebug('duplicate native ' + (label || '') + ' | compound | ' + _itemRef(cur));
-        } catch(_eDupNp2) { }
-        continue; // avoid duplicating child pathItems of same compound
-      }
-      if(tn === 'PathItem') {
-        if(!_hasCompoundAncestor(cur)) {
-          try {
-            cur.duplicate(targetContainer, ElementPlacement.PLACEATEND);
-            copied++;
-            _pathBleedDebug('duplicate native ' + (label || '') + ' | path | ' + _itemRef(cur));
-          } catch(_eDupNp3) { }
-        }
-      } else if(tn === 'TextFrame') {
-        if(doOutlineText) {
-          try {
-            var dupText = cur.duplicate(targetContainer, ElementPlacement.PLACEATEND);
-            var outlinedDup = dupText.createOutline();
-            try {dupText.remove();} catch(_eDupNpTxtRm0) { }
-            if(outlinedDup) {
-              copied += _countPathLikeItems(outlinedDup);
-              _pathBleedDebug('duplicate native ' + (label || '') + ' | text->outline | ' + _itemRef(cur));
-            }
-          } catch(_eDupNpTxt0) {
-            _pathBleedDebug('duplicate native ' + (label || '') + ' | text->outline FAILED | ' + _itemRef(cur));
-          }
-        }
-      }
-      _pushGradientChildren(cur, stack);
-    }
-    _pathBleedDebug('duplicate native ' + (label || '') + ' | copied=' + copied);
-    return copied;
-  }
-
-  function _getGradientColorForKind(item, kind) {
-    if(!item) return null;
-    try {
-      if(kind === 'fill') {
-        try {
-          if(item.filled && _isGradientLikeColor(item.fillColor)) return item.fillColor;
-        } catch(_eGcKind1) { }
-        try {
-          if(item.typename === "TextFrame" && item.textRange && item.textRange.characterAttributes && _isGradientLikeColor(item.textRange.characterAttributes.fillColor)) {
-            return item.textRange.characterAttributes.fillColor;
-          }
-        } catch(_eGcKind2) { }
-        return null;
-      }
-      try {return (item.stroked && _isGradientLikeColor(item.strokeColor)) ? item.strokeColor : null;} catch(_eGcKind3) {return null;}
-    } catch(_eGcKind0) {return null;}
-  }
-
-  function _setGradientColorForKind(item, kind, gc) {
-    if(!item || !gc) return false;
-    try {
-      var isGradientAssign = _isGradientColor(gc);
-      function _makePrimeRed() {
-        var r = new RGBColor();
-        r.red = 255; r.green = 0; r.blue = 0;
-        return r;
-      }
-      if(kind === 'fill') {
-        try {if(typeof item.filled !== 'undefined') item.filled = true;} catch(_eSetGcFill0) { }
-        if(forceSolidPrimeBeforeGradientAssign && isGradientAssign) {
-          var primeOkFill = false;
-          var redFill = _makePrimeRed();
-          try {item.fillColor = redFill; primeOkFill = true;} catch(_eSetGcPrimeF0) { }
-          if(!primeOkFill) {
-            try {
-              if(item.typename === "TextFrame" && item.textRange && item.textRange.characterAttributes) {
-                item.textRange.characterAttributes.fillColor = redFill;
-                primeOkFill = true;
-              }
-            } catch(_eSetGcPrimeF1) { }
-          }
-          if(primeOkFill) {
-            try {app.redraw();} catch(_eSetGcPrimeF2) { }
-            try {_pathBleedDebug('prime fill red before gradient | item=' + _getGradientItemLabel(item));} catch(_eSetGcPrimeF3) { }
-          }
-        }
-        var setFill = false;
-        try {
-          item.fillColor = gc;
-          setFill = true;
-        } catch(_eSetGc1) { }
-        if(!setFill) {
-          try {
-            if(item.typename === "TextFrame" && item.textRange && item.textRange.characterAttributes) {
-              item.textRange.characterAttributes.fillColor = gc;
-              setFill = true;
-            }
-          } catch(_eSetGc2) { }
-        }
-        if(!setFill) return false;
-      } else {
-        try {if(typeof item.stroked !== 'undefined') item.stroked = true;} catch(_eSetGcStroke0) { }
-        if(forceSolidPrimeBeforeGradientAssign && isGradientAssign) {
-          var primeOkStroke = false;
-          var redStroke = _makePrimeRed();
-          try {item.strokeColor = redStroke; primeOkStroke = true;} catch(_eSetGcPrimeS0) { }
-          if(primeOkStroke) {
-            try {app.redraw();} catch(_eSetGcPrimeS1) { }
-            try {_pathBleedDebug('prime stroke red before gradient | item=' + _getGradientItemLabel(item));} catch(_eSetGcPrimeS2) { }
-          }
-        }
-        item.strokeColor = gc;
-      }
-      return true;
-    } catch(_eSetGc0) {return false;}
-  }
-
-  function _pushGradientChildren(parent, stack) {
-    if(!parent || !stack) return;
-    var isCompound = false;
-    try {isCompound = (parent.typename === "CompoundPathItem");} catch(_ePgChType0) {isCompound = false;}
-    if(isCompound) {
-      try {
-        if(parent.pathItems && parent.pathItems.length) {
-          for(var j = 0; j < parent.pathItems.length; j++) stack.push(parent.pathItems[j]);
-        }
-      } catch(_ePgCh1) { }
     } else {
-      try {
-        if(parent.pageItems && parent.pageItems.length) {
-          for(var i = 0; i < parent.pageItems.length; i++) stack.push(parent.pageItems[i]);
-        }
-      } catch(_ePgCh0) { }
-      try {
-        if(parent.pathItems && parent.pathItems.length && parent.typename === "TextFrame") {
-          for(var k = 0; k < parent.pathItems.length; k++) stack.push(parent.pathItems[k]);
-        }
-      } catch(_ePgCh2) { }
+      units.push({kind: 'copy', source: item, item: itemIndex});
+      counts.noOutline++;
     }
   }
 
-  function _countDocumentGradientFillObjects(docRef) {
-    if(!docRef) return 0;
-    var count = 0;
-    var stack = [];
-    try {
-      if(docRef.pageItems && docRef.pageItems.length) {
-        for(var i = 0; i < docRef.pageItems.length; i++) stack.push(docRef.pageItems[i]);
-      }
-    } catch(_eCntGf0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      if(_isGradientColor(_getGradientColorForKind(cur, 'fill'))) count++;
-      _pushGradientChildren(cur, stack);
-    }
-    return count;
+  for(var s = 0; s < selection.length; s++) {
+    if(!usable(selection[s])) continue;
+    collect(selection[s], sources.length);
+    sources.push(selection[s]);
+  }
+  var hasShapes = false;
+  for(var h = 0; h < units.length; h++) if(units[h].kind !== 'copy') {hasShapes = true; break;}
+  if(!hasShapes) {
+    return counts.text
+      ? 'No outlines found. Text needs "Outline text" ticked to get a bleed or cutline.'
+      : 'No outlines found in the selection. Images need a clipping mask, and locked or hidden items are skipped.';
   }
 
-  function _readGradientStopRampPoints(gc) {
-    var out = [];
-    if(!gc || !gc.gradient) return out;
-    var stops = null;
-    try {stops = gc.gradient.gradientStops;} catch(_eGsStops0) {stops = null;}
-    if(!stops || !stops.length) return out;
-    for(var i = 0; i < stops.length; i++) {
-      var rp = 0;
-      try {rp = Number(stops[i].rampPoint || 0);} catch(_eGsStops1) {rp = 0;}
-      if(!isFinite(rp)) rp = 0;
-      out.push(rp);
-    }
-    return out;
-  }
+  try {
+    // Pathfinder warnings would wait for an answer nobody can see.
+    app.userInteractionLevel = UserInteractionLevel.DONTDISPLAYALERTS;
+    doc.selection = null;
+    var bleedLayer = _srh_getOrCreateLayer(doc, 'bleed');
+    var originalLayer = _srh_getOrCreateLayer(doc, 'original');
+    var cutLayer = (createCutline || weedBorder) ? _srh_getOrCreateLayer(doc, 'cutline') : _srh_getLayerByName(doc, 'cutline');
+    var layers = [bleedLayer, originalLayer, cutLayer];
+    for(var l = 0; l < layers.length; l++) if(layers[l]) {layers[l].locked = false; layers[l].visible = true;}
 
-  function _getGradientStopCount(gc) {
-    if(!gc || !gc.gradient) return 0;
-    try {
-      var stops = gc.gradient.gradientStops;
-      return (stops && stops.length) ? Number(stops.length) : 0;
-    } catch(_eGsc0) {return 0;}
-  }
+    var runId = String(new Date().getTime());
+    var bleedGroup = addWork(bleedLayer, 'SRH_BLEED__' + runId);
+    var strokeGroup = addWork(bleedLayer, 'SRH_TMP_STROKE__' + runId);
+    var offsetGroup = addWork(bleedLayer, 'SRH_TMP_OFFSET__' + runId);
+    var cutGroup = (createCutline || weedBorder) ? addWork(cutLayer, 'SRH_CUTLINE__' + runId) : null;
+    var END = ElementPlacement.PLACEATEND;
+    var u, unit, i, j;
 
-  function _getGradientName(gc) {
-    if(!gc || !gc.gradient) return '';
-    try {return String(gc.gradient.name || '');} catch(_eGn0) {return '';}
-  }
-
-  function _readGradientStopDescriptorsFromGradient(grad) {
-    var out = [];
-    if(!grad) return out;
-    var stops = null;
-    try {stops = grad.gradientStops;} catch(_eGsd0) {stops = null;}
-    if(!stops || !stops.length) return out;
-    for(var i = 0; i < stops.length; i++) {
-      var rp = 0;
-      try {rp = Number(stops[i].rampPoint || 0);} catch(_eGsd1) {rp = 0;}
-      if(!isFinite(rp)) rp = 0;
-      out.push({
-        rampPoint: rp,
-        color: (function(s) {try {return s.color;} catch(_eGsd2) {return null;} })(stops[i]),
-        midPoint: (function(s) {try {return Number(s.midPoint || 50);} catch(_eGsd3) {return 50;} })(stops[i]),
-        opacity: (function(s) {try {return Number(s.opacity || 100);} catch(_eGsd4) {return 100;} })(stops[i])
-      });
-    }
-    return out;
-  }
-
-  function _formatStops(stops) {
-    if(!stops || !stops.length) return '[]';
-    var parts = [];
-    for(var i = 0; i < stops.length; i++) parts.push(_fmtNum3(stops[i]));
-    return '[' + parts.join(', ') + ']';
-  }
-
-  function _getItemBoundsForGradient(item) {
-    if(!item) return null;
-    var b = null;
-    try {b = item.visibleBounds;} catch(_eGbA0) {b = null;}
-    if(!b || b.length !== 4) {
-      try {b = item.geometricBounds;} catch(_eGbA1) {b = null;}
-    }
-    return (b && b.length === 4) ? b : null;
-  }
-
-  function _estimateGradientLengthFromItem(item, angleDeg) {
-    var b = _getItemBoundsForGradient(item);
-    if(!b) return 0;
-    var w = Math.abs(Number(b[2]) - Number(b[0]));
-    var h = Math.abs(Number(b[1]) - Number(b[3]));
-    if(!(w > 0) && !(h > 0)) return 0;
-    var rad = Number(angleDeg || 0) * Math.PI / 180.0;
-    var c = Math.abs(Math.cos(rad));
-    var s = Math.abs(Math.sin(rad));
-    var proj = (w * c) + (h * s);
-    if(!(proj > 0)) proj = Math.max(w, h);
-    return proj;
-  }
-
-  function _gradientLinePoints(origin, angleDeg, length) {
-    if(!origin || origin.length < 2) return null;
-    var ox = Number(origin[0]);
-    var oy = Number(origin[1]);
-    if(!isFinite(ox) || !isFinite(oy)) return null;
-    var len = Number(length || 0);
-    if(!isFinite(len)) len = 0;
-    var rad = Number(angleDeg || 0) * Math.PI / 180.0;
-    return {
-      start: [ox, oy],
-      end: [ox + (Math.cos(rad) * len), oy + (Math.sin(rad) * len)]
-    };
-  }
-
-  function _fitGradientLineToItemBounds(item, origin, angleDeg, length) {
-    if(!item || !origin || origin.length < 2) return null;
-    var b = _getItemBoundsForGradient(item);
-    if(!b || b.length !== 4) return null;
-    var len = Number(length || 0);
-    if(!(len > 0)) return null;
-
-    var ox = Number(origin[0]);
-    var oy = Number(origin[1]);
-    var rad = Number(angleDeg || 0) * Math.PI / 180.0;
-    var ux = Math.cos(rad);
-    var uy = Math.sin(rad);
-    if(!isFinite(ox) || !isFinite(oy) || !isFinite(ux) || !isFinite(uy)) return null;
-
-    var l = Number(b[0]), t = Number(b[1]), r = Number(b[2]), bt = Number(b[3]);
-    if(!isFinite(l) || !isFinite(t) || !isFinite(r) || !isFinite(bt)) return null;
-
-    var corners = [[l, t], [r, t], [r, bt], [l, bt]];
-    var minProj = Number.MAX_VALUE;
-    var maxProj = -Number.MAX_VALUE;
-    for(var i = 0; i < corners.length; i++) {
-      var p = corners[i][0] * ux + corners[i][1] * uy;
-      if(p < minProj) minProj = p;
-      if(p > maxProj) maxProj = p;
-    }
-    if(!(isFinite(minProj) && isFinite(maxProj) && maxProj > minProj)) return null;
-
-    var originProj = (ox * ux) + (oy * uy);
-    var shift = minProj - originProj;
-    var fittedOrigin = [ox + (ux * shift), oy + (uy * shift)];
-    var fittedLen = maxProj - minProj;
-    if(!(fittedLen > 0)) return null;
-    return {origin: fittedOrigin, length: fittedLen, shiftAlongAxis: shift};
-  }
-
-  function _fmtLinePoints(line) {
-    if(!line) return 'start=[n/a], end=[n/a]';
-    return 'start=' + _fmtPoint(line.start) + ', end=' + _fmtPoint(line.end);
-  }
-
-  function _serializeStops(stops) {
-    if(!stops || !stops.length) return '';
-    var parts = [];
-    for(var i = 0; i < stops.length; i++) {
-      var n = Number(stops[i]);
-      if(!isFinite(n)) n = 0;
-      parts.push(String(n.toFixed(8)));
-    }
-    return parts.join(',');
-  }
-
-  // Stop remap in document points:
-  // p' = (((p/100)*Lpt + dpt) / (Lpt + 2*dpt)) * 100
-  function _computeInwardRampPoints(stops, baseLengthPt, shiftPtLocal, dbgLabel, mode) {
-    if(!stops || !stops.length) return [];
-    var oldLen = Number(baseLengthPt || 0);
-    var shift = Number(shiftPtLocal || 0);
-    var gradMode = String(mode || 'linear');
-    if(!(oldLen > 0) || !(shift > 0)) return stops.slice(0);
-
-    var newLen = (gradMode === 'radial')
-      ? (oldLen + shift)
-      : (oldLen + (shift * 2));
-    if(!(newLen > 0)) return stops.slice(0);
-    if(pathBleedDebugVerbose && dbgLabel) {
-      _pathBleedDebug(
-        'formula ' + dbgLabel +
-        ' | mode=' + gradMode +
-        ' | oldLenPt=' + _fmtNum3(oldLen) +
-        ' | shiftPt=' + _fmtNum3(shift) +
-        ' | newLenPt=' + _fmtNum3(newLen)
-      );
+    // 1. A place for each piece, in the same stacking order.
+    var pieces = [];
+    for(u = 0; u < units.length; u++) {
+      unit = units[u];
+      if(unit.kind === 'text') {
+        var holder = bleedGroup.groupItems.add();
+        holder.move(bleedGroup, END);
+        var outlined = null;
+        try {outlined = unit.source.duplicate(holder, END).createOutline();} catch(_eOutline) {outlined = null;}
+        var glyphs = outlined ? _srh_bleedLeaves(outlined) : [];
+        for(i = 0; i < glyphs.length; i++) pieces.push({kind: 'path', shape: glyphs[i], own: true, item: unit.item, holder: holder});
+        if(!glyphs.length) holder.remove();
+      } else if(unit.kind === 'path') pieces.push({kind: 'path', shape: unit.source, item: unit.item});
+      else pieces.push({kind: unit.kind, shape: unit.source, item: unit.item});
     }
 
-    var out = [];
-    for(var i = 0; i < stops.length; i++) {
-      var rp = Number(stops[i]);
-      if(!isFinite(rp)) rp = 0;
-      var t = rp / 100.0;
-      var mapped = 0;
-      if(gradMode === 'radial') {
-        // Radial compensation keeps center fixed and expands radius by +shift.
-        // So existing stop radii are scaled by oldRadius/newRadius.
-        mapped = (t * oldLen / newLen) * 100.0;
-      } else {
-        mapped = ((t * oldLen) + shift) / newLen * 100.0;
-      }
-      if(!isFinite(mapped)) mapped = rp;
-      if(mapped < 0) mapped = 0;
-      if(mapped > 100) mapped = 100;
-      out.push(mapped);
-      if(pathBleedDebugVerbose && dbgLabel) {
-        _pathBleedDebug(
-          'formula ' + dbgLabel +
-          ' | stop[' + i + ']' +
-          ' | p=' + _fmtNum3(rp) +
-          ' | t=' + _fmtNum3(t) +
-          ' | mapped=' + _fmtNum3(mapped)
-        );
+    // 2. Copies to work on. Strokes are outlined together, in one command.
+    var strokedCount = 0;
+    for(i = 0; i < pieces.length; i++) {
+      var piece = pieces[i];
+      piece.slot = bleedGroup.groupItems.add();
+      piece.slot.move(piece.holder || bleedGroup, END);
+      if(piece.kind !== 'path') continue;
+      piece.paint = _srh_bleedPaint(piece.shape);
+      if(outlineStroke && piece.paint.stroked) {
+        piece.stroke = strokeGroup.groupItems.add();
+        piece.shape.duplicate(piece.stroke, END);
+        strokedCount++;
       }
     }
+    if(strokedCount) _srh_bleedCommandOn(doc, strokeGroup, _srh_outlineStrokeSelection);
 
-    for(var f = 1; f < out.length; f++) {
-      if(out[f] <= out[f - 1]) out[f] = Math.min(100, out[f - 1] + 0.01);
-    }
-    for(var b = out.length - 2; b >= 0; b--) {
-      if(out[b] >= out[b + 1]) out[b] = Math.max(0, out[b + 1] - 0.01);
-    }
-    if(pathBleedDebugVerbose && dbgLabel) {
-      _pathBleedDebug('formula ' + dbgLabel + ' | result=' + _formatStops(out));
-    }
-    return out;
-  }
-
-  // Piecewise remap of ramp points from one stop axis (oldStops) to another (newStops).
-  // Useful when the gradient currently has a different stop count than the baseline snapshot.
-  function _mapStopsThroughTransform(sourceStops, oldStops, newStops) {
-    if(!sourceStops || !sourceStops.length) return [];
-    if(!oldStops || !newStops || oldStops.length < 2 || newStops.length < 2 || oldStops.length !== newStops.length) {
-      return sourceStops.slice(0);
-    }
-    var out = [];
-    var n = oldStops.length;
-    for(var i = 0; i < sourceStops.length; i++) {
-      var p = Number(sourceStops[i]);
-      if(!isFinite(p)) p = 0;
-
-      var j = -1;
-      if(p <= Number(oldStops[0])) j = 0;
-      else if(p >= Number(oldStops[n - 1])) j = n - 2;
-      else {
-        for(var k = 0; k < n - 1; k++) {
-          var a = Number(oldStops[k]);
-          var b = Number(oldStops[k + 1]);
-          if(!isFinite(a) || !isFinite(b) || b <= a) continue;
-          if(p >= a && p <= b) {j = k; break;}
+    // 3. Offset every outline, then expand them all at once.
+    function addOffset(target, shape, options) {
+      var copy = shape.duplicate(offsetGroup, END);
+      var wrapper = offsetGroup.groupItems.add();
+      copy.move(wrapper, END);
+      if(copy.typename === 'PathItem' && !copy.closed && autoClose) copy.closed = true;
+      if(options.solid) {
+        var parts = _srh_bleedSubpaths(copy);
+        for(var a = 0; a < parts.length; a++) {
+          try {parts[a].clipping = false;} catch(_eClipOff) { }
+          parts[a].stroked = false;
+          parts[a].filled = true;
+          parts[a].fillColor = new GrayColor();
         }
       }
-      if(j < 0) j = Math.max(0, n - 2);
-
-      var o0 = Number(oldStops[j]), o1 = Number(oldStops[j + 1]);
-      var m0 = Number(newStops[j]), m1 = Number(newStops[j + 1]);
-      var t = 0;
-      if(isFinite(o0) && isFinite(o1) && o1 > o0) t = (p - o0) / (o1 - o0);
-      if(!isFinite(t)) t = 0;
-      if(t < 0) t = 0;
-      if(t > 1) t = 1;
-      var mapped = m0 + ((m1 - m0) * t);
-      if(!isFinite(mapped)) mapped = p;
-      if(mapped < 0) mapped = 0;
-      if(mapped > 100) mapped = 100;
-      out.push(mapped);
+      if(offsetPt > 0) copy.applyEffect(_srh_bleedOffsetEffect(offsetPt));
+      target.offsets = target.offsets || [];
+      target.offsets.push({wrapper: wrapper, shape: shape, gradient: !!options.gradient});
     }
-    for(var f = 1; f < out.length; f++) {
-      if(out[f] <= out[f - 1]) out[f] = Math.min(100, out[f - 1] + 0.01);
-    }
-    for(var b = out.length - 2; b >= 0; b--) {
-      if(out[b] >= out[b + 1]) out[b] = Math.max(0, out[b + 1] - 0.01);
-    }
-    return out;
-  }
-
-  // Debug override for bleed testing: force all compensated gradients to
-  // a fixed 20/80 stop span so we can verify Illustrator actually applies
-  // non-endpoint ramp points on bleed results.
-  function _forceBleedTestStops2080(stops, startPct, endPct) {
-    var out = [];
-    if(!stops || !stops.length) return out;
-    if(stops.length === 1) return [50];
-    var start = Number(startPct);
-    var end = Number(endPct);
-    if(!isFinite(start)) start = 20;
-    if(!isFinite(end)) end = 80;
-    if(start < 0) start = 0;
-    if(end > 100) end = 100;
-    if(end < start) {var t0 = start; start = end; end = t0;}
-    var span = end - start;
-    for(var i = 0; i < stops.length; i++) {
-      var t = (stops.length <= 1) ? 0 : (i / (stops.length - 1));
-      out.push(start + (span * t));
-    }
-    return out;
-  }
-
-  function _buildPanelVisibleStops(srcStops, mappedRampPoints) {
-    var out = [];
-    if(!srcStops || srcStops.length < 2 || !mappedRampPoints || mappedRampPoints.length !== srcStops.length) {
-      for(var i0 = 0; i0 < srcStops.length; i0++) {
-        out.push({
-          rampPoint: srcStops[i0].rampPoint,
-          color: srcStops[i0].color,
-          midPoint: srcStops[i0].midPoint,
-          opacity: srcStops[i0].opacity
-        });
-      }
-      return out;
-    }
-
-    function _cloneDesc(base, rp) {
-      return {
-        rampPoint: rp,
-        color: base.color,
-        midPoint: base.midPoint,
-        opacity: base.opacity
-      };
-    }
-
-    var first = srcStops[0];
-    var last = srcStops[srcStops.length - 1];
-    var leftInner = Number(mappedRampPoints[0]);
-    var rightInner = Number(mappedRampPoints[mappedRampPoints.length - 1]);
-    if(!isFinite(leftInner)) leftInner = 0;
-    if(!isFinite(rightInner)) rightInner = 100;
-    if(leftInner < 0) leftInner = 0;
-    if(leftInner > 100) leftInner = 100;
-    if(rightInner < 0) rightInner = 0;
-    if(rightInner > 100) rightInner = 100;
-
-    out.push(_cloneDesc(first, 0));
-    if(leftInner > 0.01) out.push(_cloneDesc(first, leftInner));
-
-    for(var i = 1; i < srcStops.length - 1; i++) {
-      var rpMid = Number(mappedRampPoints[i]);
-      if(!isFinite(rpMid)) rpMid = Number(srcStops[i].rampPoint || 0);
-      if(rpMid < 0) rpMid = 0;
-      if(rpMid > 100) rpMid = 100;
-      out.push(_cloneDesc(srcStops[i], rpMid));
-    }
-
-    if(rightInner < 99.99) out.push(_cloneDesc(last, rightInner));
-    out.push(_cloneDesc(last, 100));
-
-    for(var f = 1; f < out.length; f++) {
-      if(out[f].rampPoint <= out[f - 1].rampPoint) out[f].rampPoint = Math.min(100, out[f - 1].rampPoint + 0.01);
-    }
-    for(var b = out.length - 2; b >= 0; b--) {
-      if(out[b].rampPoint >= out[b + 1].rampPoint) out[b].rampPoint = Math.max(0, out[b + 1].rampPoint - 0.01);
-    }
-    if(out.length > 0) out[0].rampPoint = 0;
-    if(out.length > 1) out[out.length - 1].rampPoint = 100;
-    return out;
-  }
-
-  // Debug-style stop rebuild: keep original stop count/colors and directly
-  // assign mapped ramp points (same approach as the working debug rectangle flow).
-  function _buildDirectReapplyStops(srcStops, mappedRampPoints) {
-    var out = [];
-    if(!srcStops || !srcStops.length) return out;
-    for(var i = 0; i < srcStops.length; i++) {
-      var rp = Number(srcStops[i].rampPoint || 0);
-      if(mappedRampPoints && mappedRampPoints.length === srcStops.length) {
-        var m = Number(mappedRampPoints[i]);
-        if(isFinite(m)) rp = m;
-      }
-      if(!isFinite(rp)) rp = 0;
-      if(rp < 0) rp = 0;
-      if(rp > 100) rp = 100;
-      out.push({
-        rampPoint: rp,
-        color: srcStops[i].color,
-        midPoint: srcStops[i].midPoint,
-        opacity: srcStops[i].opacity
-      });
-    }
-    for(var f = 1; f < out.length; f++) {
-      if(out[f].rampPoint <= out[f - 1].rampPoint) out[f].rampPoint = Math.min(100, out[f - 1].rampPoint + 0.01);
-    }
-    for(var b = out.length - 2; b >= 0; b--) {
-      if(out[b].rampPoint >= out[b + 1].rampPoint) out[b].rampPoint = Math.max(0, out[b + 1].rampPoint - 0.01);
-    }
-    return out;
-  }
-
-  function _cloneGradientForStops(gc, rampPoints) {
-    if(!gc || !gc.gradient || !rampPoints || !rampPoints.length) return null;
-    var srcGrad = null;
-    var srcStops = null;
-    try {srcGrad = gc.gradient;} catch(_eCg0) {srcGrad = null;}
-    if(!srcGrad) return null;
-    srcStops = _readGradientStopDescriptorsFromGradient(srcGrad);
-    if(!srcStops || !srcStops.length) return null;
-    var uiStops = _buildPanelVisibleStops(srcStops, rampPoints);
-    if(!uiStops || !uiStops.length) return null;
-
-    var cloned = null;
-    try {cloned = doc.gradients.add();} catch(_eCg2) {cloned = null;}
-    if(!cloned) return null;
-
-    try {cloned.type = srcGrad.type;} catch(_eCg3) { }
-    try {cloned.name = 'SRH_Bleed_' + String(srcGrad.name || 'Gradient') + '_' + new Date().getTime();} catch(_eCg4) { }
-
-    try {
-      while(cloned.gradientStops.length < uiStops.length) cloned.gradientStops.add();
-      while(cloned.gradientStops.length > uiStops.length && cloned.gradientStops.length > 2) {
-        try {cloned.gradientStops[cloned.gradientStops.length - 1].remove();} catch(_eCg5) {break;}
-      }
-    } catch(_eCg6) { }
-
-    for(var i = 0; i < uiStops.length; i++) {
-      var srcStop = uiStops[i];
-      var dstStop = null;
-      try {dstStop = cloned.gradientStops[i];} catch(_eCg7) {dstStop = null;}
-      if(!dstStop) continue;
-      try {dstStop.color = srcStop.color;} catch(_eCg8) { }
-      try {dstStop.midPoint = srcStop.midPoint;} catch(_eCg9) { }
-      try {dstStop.opacity = srcStop.opacity;} catch(_eCg10) { }
-      var rp = Number(srcStop.rampPoint || 0);
-      if(rp < 0) rp = 0;
-      if(rp > 100) rp = 100;
-      try {dstStop.rampPoint = rp;} catch(_eCg12) { }
-    }
-    return cloned;
-  }
-
-  function _rebuildGradientColorWithNewGradient(gc, rampPoints, angleDeg, targetOrigin, targetLength, options) {
-    var res = {ok: false, color: null, stopCount: 0, gradientName: ''};
-    if(!gc || !gc.gradient || !rampPoints || !rampPoints.length) return res;
-    options = options || {};
-    var panelVisibleStops = !!options.panelVisibleStops;
-
-    var srcGrad = null;
-    try {srcGrad = gc.gradient;} catch(_eRb0) {srcGrad = null;}
-    if(!srcGrad) return res;
-
-    var srcStops = _readGradientStopDescriptorsFromGradient(srcGrad);
-    if(!srcStops || !srcStops.length) return res;
-    var uiStops = panelVisibleStops
-      ? _buildPanelVisibleStops(srcStops, rampPoints)
-      : _buildDirectReapplyStops(srcStops, rampPoints);
-    if(!uiStops || !uiStops.length) return res;
-
-    var newGrad = null;
-    try {newGrad = doc.gradients.add();} catch(_eRb1) {newGrad = null;}
-    if(!newGrad) return res;
-
-    try {newGrad.type = srcGrad.type;} catch(_eRb2) { }
-    try {newGrad.name = 'SRH_Reapply_' + String(srcGrad.name || 'Gradient') + '_' + new Date().getTime();} catch(_eRb3) { }
-
-    try {
-      while(newGrad.gradientStops.length < uiStops.length) newGrad.gradientStops.add();
-      while(newGrad.gradientStops.length > uiStops.length && newGrad.gradientStops.length > 2) {
-        try {newGrad.gradientStops[newGrad.gradientStops.length - 1].remove();} catch(_eRb4) {break;}
-      }
-    } catch(_eRb5) { }
-
-    for(var i = 0; i < uiStops.length; i++) {
-      var srcStop = uiStops[i];
-      var dstStop = null;
-      try {dstStop = newGrad.gradientStops[i];} catch(_eRb6) {dstStop = null;}
-      if(!dstStop) continue;
-      try {dstStop.color = srcStop.color;} catch(_eRb7) { }
-      try {dstStop.midPoint = srcStop.midPoint;} catch(_eRb8) { }
-      try {dstStop.opacity = srcStop.opacity;} catch(_eRb9) { }
-      var rp = Number(srcStop.rampPoint || 0);
-      if(!isFinite(rp)) rp = 0;
-      if(rp < 0) rp = 0;
-      if(rp > 100) rp = 100;
-      try {dstStop.rampPoint = rp;} catch(_eRb10) { }
-    }
-
-    var newGc = null;
-    try {newGc = new GradientColor();} catch(_eRb11) {newGc = null;}
-    if(!newGc) return res;
-    try {newGc.gradient = newGrad;} catch(_eRb12) {return res;}
-
-    try {newGc.angle = Number(angleDeg || 0);} catch(_eRb13) { }
-    try {
-      var ln = Number(targetLength || 0);
-      if(isFinite(ln) && ln > 0) newGc.length = ln;
-    } catch(_eRb14) { }
-    try {
-      if(targetOrigin && targetOrigin.length >= 2) {
-        newGc.origin = [Number(targetOrigin[0]), Number(targetOrigin[1])];
-      }
-    } catch(_eRb15) { }
-
-    res.ok = true;
-    res.color = newGc;
-    res.stopCount = uiStops.length;
-    try {res.gradientName = String(newGrad.name || '');} catch(_eRb16) {res.gradientName = '';}
-    return res;
-  }
-
-  function _applyRampPointsToGradient(gc, rampPoints) {
-    if(!gc || !gc.gradient || !rampPoints || !rampPoints.length) return false;
-    var stops = null;
-    try {stops = gc.gradient.gradientStops;} catch(_eAg0) {stops = null;}
-    if(!stops || !stops.length) return false;
-    var n = Math.min(stops.length, rampPoints.length);
-    var changed = false;
-    for(var i = 0; i < n; i++) {
-      var rp = Number(rampPoints[i]);
-      if(!isFinite(rp)) continue;
-      if(rp < 0) rp = 0;
-      if(rp > 100) rp = 100;
-      try {
-        stops[i].rampPoint = rp;
-        changed = true;
-      } catch(_eAg1) { }
-    }
-    return changed;
-  }
-
-  function _tryApplyGradientStops(gc, rampPoints) {
-    var res = {applied: false, usedClone: false, usedCache: false};
-    if(!gc || !rampPoints || !rampPoints.length) return res;
-    var cacheKey = '';
-    try {
-      var g = gc.gradient;
-      cacheKey =
-        String(g && g.name ? g.name : '') + '|' +
-        String(g && g.type ? g.type : '') + '|' +
-        _serializeStops(rampPoints);
-    } catch(_eTasKey0) {cacheKey = '';}
-
-    if(cacheKey && _gradientCloneCache[cacheKey]) {
-      try {
-        gc.gradient = _gradientCloneCache[cacheKey];
-        res.applied = true;
-        res.usedClone = true;
-        res.usedCache = true;
-        return res;
-      } catch(_eTasCache0) { }
-    }
-
-    var clone = _cloneGradientForStops(gc, rampPoints);
-    if(clone) {
-      try {
-        gc.gradient = clone;
-        if(cacheKey) _gradientCloneCache[cacheKey] = clone;
-        res.applied = true;
-        res.usedClone = true;
-        return res;
-      } catch(_eTas0) { }
-    }
-    res.applied = _applyRampPointsToGradient(gc, rampPoints);
-    return res;
-  }
-
-  function _applyGradientCompensation(item, kind, rec, shiftPt) {
-    if(!item) return false;
-    var gc = _getGradientColorForKind(item, kind);
-    var gradMode = _getCompensatableGradientMode(gc);
-    if(!gradMode) return false;
-    if(gradMode === 'freeform') return false;
-
-    var itemLabel = _getGradientItemLabel(item);
-    var angleDeg = 0;
-    var baseLength = 0;
-    var baseOrigin = null;
-
-    if(rec) {
-      if(isFinite(rec.angle)) angleDeg = Number(rec.angle);
-      if(isFinite(rec.length)) baseLength = Number(rec.length);
-      if(rec.origin && rec.origin.length >= 2) baseOrigin = [Number(rec.origin[0]), Number(rec.origin[1])];
-    }
-    if(!isFinite(angleDeg)) angleDeg = 0;
-    if(!(baseLength > 0)) {
-      try {baseLength = Number(gc.length || 0);} catch(_eAcs0) {baseLength = 0;}
-    }
-    if(!(baseLength > 0)) {
-      baseLength = _estimateGradientLengthFromItem(item, angleDeg);
-    }
-    if(!baseOrigin) {
-      try {
-        if(gc.origin && gc.origin.length >= 2) baseOrigin = [Number(gc.origin[0]), Number(gc.origin[1])];
-      } catch(_eAcs1) {baseOrigin = null;}
-    }
-    if(!baseOrigin) return false;
-
-    var sourceStops = null;
-    if(rec && rec.stops && rec.stops.length) sourceStops = rec.stops.slice(0);
-    else sourceStops = _readGradientStopRampPoints(gc);
-    var mappedStops = _computeInwardRampPoints(sourceStops, baseLength, shiftPt, 'primary:' + _getGradientItemLabel(item), gradMode);
-    var forcedStopTestMode = forceBleedStopTest2080;
-    if(forcedStopTestMode) mappedStops = _forceBleedTestStops2080(sourceStops, 20, 80);
-    var beforeLine = _gradientLinePoints(baseOrigin, angleDeg, baseLength);
-
-    var targetOrigin = [baseOrigin[0], baseOrigin[1]];
-    if(gradMode === 'linear') {
-      var rad = angleDeg * Math.PI / 180.0;
-      var dx = Math.cos(rad) * shiftPt;
-      var dy = Math.sin(rad) * shiftPt;
-      targetOrigin = [baseOrigin[0] - dx, baseOrigin[1] - dy];
-    }
-    var targetLength = 0;
-    if(baseLength > 0) {
-      targetLength = (gradMode === 'radial')
-        ? (baseLength + shiftPt)
-        : (baseLength + (shiftPt * 2));
-    }
-
-    var stopApply = {applied: false, usedClone: false, usedCache: false, mode: 'none', rebuiltStopCount: 0, gradientName: ''};
-    var panelVisibleForTwoStop = (sourceStops && sourceStops.length <= 2);
-    var rebuilt = _rebuildGradientColorWithNewGradient(gc, mappedStops, angleDeg, targetOrigin, targetLength, {panelVisibleStops: panelVisibleForTwoStop});
-    var colorSet = false;
-    if(rebuilt.ok && rebuilt.color) {
-      colorSet = _setGradientColorForKind(item, kind, rebuilt.color);
-      if(colorSet) {
-        stopApply.applied = true;
-        stopApply.mode = panelVisibleForTwoStop ? 'rebuild-panel-visible' : 'rebuild-debugstyle';
-        stopApply.rebuiltStopCount = rebuilt.stopCount;
-        stopApply.gradientName = rebuilt.gradientName;
-      }
-    }
-
-    if(!colorSet) {
-      var oldStopApply = _tryApplyGradientStops(gc, mappedStops);
-      stopApply.applied = oldStopApply.applied;
-      stopApply.usedClone = oldStopApply.usedClone;
-      stopApply.usedCache = oldStopApply.usedCache;
-      stopApply.mode = oldStopApply.applied ? 'legacy' : 'none';
-
-      try {gc.origin = targetOrigin;} catch(_eAcs2) { }
-      if(baseLength > 0) {
-        try {gc.length = targetLength;} catch(_eAcs3) { }
-      }
-      colorSet = _setGradientColorForKind(item, kind, gc);
-    }
-
-    var appliedGc = _getGradientColorForKind(item, kind);
-    var afterStops = _readGradientStopRampPoints(appliedGc || gc);
-    var appliedStopCount = _getGradientStopCount(appliedGc || gc);
-    var appliedGradientName = _getGradientName(appliedGc || gc);
-    var appliedOrigin = null;
-    var appliedLength = 0;
-    try {
-      if(appliedGc && appliedGc.origin && appliedGc.origin.length >= 2) {
-        appliedOrigin = [Number(appliedGc.origin[0]), Number(appliedGc.origin[1])];
-      }
-    } catch(_eAcs4) {appliedOrigin = null;}
-    try {appliedLength = Number((appliedGc ? appliedGc.length : gc.length) || 0);} catch(_eAcs5) {appliedLength = 0;}
-    if(!appliedOrigin) {
-      try {
-        if(gc.origin && gc.origin.length >= 2) appliedOrigin = [Number(gc.origin[0]), Number(gc.origin[1])];
-      } catch(_eAcs6) {appliedOrigin = null;}
-    }
-    if(!isFinite(appliedLength)) appliedLength = 0;
-    var afterLine = _gradientLinePoints(appliedOrigin, angleDeg, appliedLength);
-
-    _pathBleedDebug(
-      'gradient ' + kind +
-      ' | mode=' + gradMode +
-      ' | item=' + itemLabel +
-      ' | angle=' + _fmtNum3(angleDeg) +
-      ' | origin ' + _fmtPoint(baseOrigin) + ' -> ' + _fmtPoint(appliedOrigin) +
-      ' | length ' + _fmtNum3(baseLength) + ' -> ' + _fmtNum3(appliedLength) +
-      ' | stopPos before=' + _formatStops(sourceStops) + ' mapped=' + _formatStops(mappedStops) + ' after=' + _formatStops(afterStops) +
-      ' | gradient=' + (appliedGradientName || '(unnamed)') + ' stopCount=' + appliedStopCount +
-      ' | points before{' + _fmtLinePoints(beforeLine) + '} after{' + _fmtLinePoints(afterLine) + '}' +
-      ' | forcedStopTest2080=' + (forcedStopTestMode ? 'yes' : 'no') +
-      ' | stopApply=' + (
-        stopApply.applied
-          ? (
-            stopApply.mode === 'rebuild-reapply'
-              ? ('rebuild-reapply(' + stopApply.rebuiltStopCount + ' stops' + (stopApply.gradientName ? ', ' + stopApply.gradientName : '') + ')')
-              : (stopApply.mode === 'rebuild-debugstyle'
-                ? ('rebuild-debugstyle(' + stopApply.rebuiltStopCount + ' stops' + (stopApply.gradientName ? ', ' + stopApply.gradientName : '') + ')')
-                : (stopApply.mode === 'rebuild-panel-visible'
-                  ? ('rebuild-panel-visible(' + stopApply.rebuiltStopCount + ' stops' + (stopApply.gradientName ? ', ' + stopApply.gradientName : '') + ')')
-                  : (stopApply.usedClone ? (stopApply.usedCache ? 'clone-cache' : 'clone') : 'direct'))
-              )
-          )
-          : 'none'
-      ) +
-      ' | colorSet=' + (colorSet ? 'yes' : 'no')
-    );
-    return colorSet;
-  }
-
-  function _captureGradientSnapshot(container, stageLabel) {
-    var out = [];
-    if(!container) return out;
-    var stack = [];
-    try {stack.push(container);} catch(_eGs0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      function _captureOne(kind) {
-        var gc = _getGradientColorForKind(cur, kind);
-        if(!_getCompensatableGradientMode(gc)) return;
-        var angle = 0;
-        var length = 0;
-        var origin = null;
-        try {angle = Number(gc.angle || 0);} catch(_eGl2) {angle = 0;}
-        try {length = Number(gc.length || 0);} catch(_eGl3) {length = 0;}
-        try {
-          if(gc.origin && gc.origin.length >= 2) origin = [Number(gc.origin[0]), Number(gc.origin[1])];
-        } catch(_eGl4) {origin = null;}
-        if(!origin) return;
-        var stops = _readGradientStopRampPoints(gc);
-        var linePts = _gradientLinePoints(origin, angle, length);
-        out.push({item: cur, kind: kind, angle: angle, length: length, origin: origin, stops: stops});
-        _pathBleedDebug(
-          'gradient snapshot' +
-          (stageLabel ? ' (' + stageLabel + ')' : '') +
-          ' | ' + kind +
-          ' | item=' + _getGradientItemLabel(cur) +
-          ' | origin=' + _fmtPoint(origin) +
-          ' | angle=' + _fmtNum3(angle) +
-          ' | length=' + _fmtNum3(length) +
-          ' | stops=' + _formatStops(stops) +
-          ' | points{' + _fmtLinePoints(linePts) + '}'
-        );
-      }
-      _captureOne('fill');
-      _captureOne('stroke');
-      _pushGradientChildren(cur, stack);
-    }
-    return out;
-  }
-
-  function _shiftGradientBySnapshot(snapshot, shiftPt, container) {
-    if(!snapshot || !snapshot.length || !(shiftPt > 0)) return 0;
-    var adjusted = 0;
-    var liveSnapshot = [];
-    if(container) liveSnapshot = _captureGradientSnapshot(container, 'post-offset pre-comp');
-    var liveUsed = {};
-
-    function _takeLiveRecord(kind) {
-      if(!liveSnapshot || !liveSnapshot.length) return null;
-      for(var li = 0; li < liveSnapshot.length; li++) {
-        if(liveUsed[li]) continue;
-        var recLive = liveSnapshot[li];
-        if(!recLive || !recLive.item || recLive.kind !== kind) continue;
-        liveUsed[li] = true;
-        return recLive;
-      }
-      return null;
-    }
-
-    for(var i = 0; i < snapshot.length; i++) {
-      var rec = snapshot[i];
-      if(!rec || !rec.item || !rec.origin) continue;
-      var usedItem = rec.item;
-      var gc = _getGradientColorForKind(usedItem, rec.kind);
-      if(!_getCompensatableGradientMode(gc)) {
-        var liveRec = _takeLiveRecord(rec.kind);
-        if(liveRec && liveRec.item) {
-          usedItem = liveRec.item;
-          _pathBleedDebug('snapshot fallback matched ' + rec.kind + ' gradient to ' + _getGradientItemLabel(usedItem));
+    for(i = 0; i < pieces.length; i++) {
+      piece = pieces[i];
+      if(piece.kind === 'clip') addOffset(piece, _srh_bleedClipPath(piece.shape), {solid: true});
+      else if(piece.kind === 'path' && piece.stroke) {
+        // Outlined stroke in front, then the fill. The fill is hidden under a
+        // closed solid stroke, so it only needs a bleed of its own otherwise.
+        var strokeLeaves = _srh_bleedLeaves(piece.stroke);
+        for(j = 0; j < strokeLeaves.length; j++) {
+          var isFill = piece.paint.filled && j === strokeLeaves.length - 1 && strokeLeaves.length > 1;
+          if(isFill && !piece.paint.open && !piece.paint.dashed) continue;
+          addOffset(piece, strokeLeaves[j], {gradient: _srh_bleedPaint(strokeLeaves[j]).gradient});
         }
-      }
-      if(_applyGradientCompensation(usedItem, rec.kind, rec, shiftPt)) adjusted++;
+      } else if(piece.kind === 'path' && (piece.paint.filled || piece.paint.stroked)) addOffset(piece, piece.shape, {gradient: piece.paint.gradient});
     }
-    if(container) _captureGradientSnapshot(container, 'post-compensation');
-    return adjusted;
-  }
+    if(offsetPt > 0) _srh_bleedCommandOn(doc, offsetGroup, function() {app.executeMenuCommand('expandStyle');});
 
-  function _shiftGradientInContainer(container, shiftPt) {
-    if(!container || !(shiftPt > 0)) return 0;
-    var adjusted = 0;
-    function _shiftOne(it, kind) {
-      if(!it) return;
-      if(_applyGradientCompensation(it, kind, null, shiftPt)) adjusted++;
-    }
-    var stack = [];
-    try {stack.push(container);} catch(_eGs8) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      _shiftOne(cur, 'fill');
-      _shiftOne(cur, 'stroke');
-      _pushGradientChildren(cur, stack);
-    }
-    return adjusted;
-  }
-
-  function _forceGradientStopsOnItem(it, kind, startPct, endPct) {
-    if(!it) return false;
-    var gc = _getGradientColorForKind(it, kind);
-    if(!_getCompensatableGradientMode(gc)) return false;
-
-    var angleDeg = 0;
-    var length = 0;
-    var origin = null;
-    try {angleDeg = Number(gc.angle || 0);} catch(_eFg0) {angleDeg = 0;}
-    try {length = Number(gc.length || 0);} catch(_eFg1) {length = 0;}
-    try {
-      if(gc.origin && gc.origin.length >= 2) origin = [Number(gc.origin[0]), Number(gc.origin[1])];
-    } catch(_eFg2) {origin = null;}
-    if(!(length > 0)) length = _estimateGradientLengthFromItem(it, angleDeg);
-    if(!origin) {
-      var b = _getItemBoundsForGradient(it);
-      if(b && b.length === 4) origin = [Number(b[0]), (Number(b[1]) + Number(b[3])) / 2];
-    }
-    if(!origin) return false;
-
-    var sourceStops = _readGradientStopRampPoints(gc);
-    var forcedStops = _forceBleedTestStops2080(sourceStops, startPct, endPct);
-    var rebuilt = _rebuildGradientColorWithNewGradient(gc, forcedStops, angleDeg, origin, length, {panelVisibleStops: true});
-    var setOk = false;
-    if(rebuilt.ok && rebuilt.color) setOk = _setGradientColorForKind(it, kind, rebuilt.color);
-    if(!setOk) {
-      var oldApply = _tryApplyGradientStops(gc, forcedStops);
-      if(oldApply.applied) setOk = _setGradientColorForKind(it, kind, gc);
-    }
-
-    if(setOk) {
-      var appliedGc = _getGradientColorForKind(it, kind);
-      _pathBleedDebug(
-        'force-pass ' + kind +
-        ' | item=' + _getGradientItemLabel(it) +
-        ' | source=' + _formatStops(sourceStops) +
-        ' | forced=' + _formatStops(forcedStops) +
-        ' | after=' + _formatStops(_readGradientStopRampPoints(appliedGc || gc)) +
-        ' | stopCount=' + _getGradientStopCount(appliedGc || gc)
-      );
-    }
-    return setOk;
-  }
-
-  function _forceGradientStopsInContainer(container, startPct, endPct) {
-    if(!container) return 0;
-    var adjusted = 0;
-    var stack = [];
-    try {stack.push(container);} catch(_eFg3) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      if(_forceGradientStopsOnItem(cur, 'fill', startPct, endPct)) adjusted++;
-      if(_forceGradientStopsOnItem(cur, 'stroke', startPct, endPct)) adjusted++;
-      _pushGradientChildren(cur, stack);
-    }
-    if(container) _captureGradientSnapshot(container, 'post-force-pass');
-    return adjusted;
-  }
-
-  function _applyFreeformCompensationByResize(item, shiftPt, kind) {
-    if(!item || !(shiftPt > 0)) return false;
-    var b = _getItemBoundsForGradient(item);
-    if(!b || b.length !== 4) return false;
-    var w = Math.abs(Number(b[2]) - Number(b[0]));
-    var h = Math.abs(Number(b[1]) - Number(b[3]));
-    if(!(w > 0) || !(h > 0)) return false;
-
-    var oldW = w - (2 * shiftPt);
-    var oldH = h - (2 * shiftPt);
-    if(!(oldW > 0) || !(oldH > 0)) return false;
-
-    var sx = (oldW / w) * 100.0;
-    var sy = (oldH / h) * 100.0;
-    if(!isFinite(sx) || !isFinite(sy) || sx <= 0 || sy <= 0) return false;
-    function _expandBounds(b0, d) {
-      if(!b0 || b0.length !== 4) return null;
-      var dd = Number(d || 0);
-      return [Number(b0[0]) - dd, Number(b0[1]) + dd, Number(b0[2]) + dd, Number(b0[3]) - dd];
-    }
-    function _fmtFreeformPointsFromBounds(b0, label) {
-      if(!b0 || b0.length !== 4) return label + '=[n/a]';
-      var l = Number(b0[0]), t = Number(b0[1]), r = Number(b0[2]), bt = Number(b0[3]);
-      var cy = (t + bt) / 2;
-      var s = [0, 20, 50, 80, 100];
-      var parts = [];
-      for(var i = 0; i < s.length; i++) {
-        var x = l + ((r - l) * (s[i] / 100));
-        parts.push(s[i] + '%:' + _fmtPoint([x, cy]));
-      }
-      return label + '={' + parts.join(', ') + '}';
-    }
-    var expectedOuter = _expandBounds(b, shiftPt);
-    _pathBleedDebug(
-      'freeform compensate prep ' + kind +
-      ' | item=' + _itemRef(item) +
-      ' | before=' + _fmtBounds4(b) +
-      ' | expectedOuter=' + _fmtBounds4(expectedOuter) +
-      ' | oldInnerW=' + _fmtNum3(oldW) +
-      ' | oldInnerH=' + _fmtNum3(oldH) +
-      ' | outerW=' + _fmtNum3(w) +
-      ' | outerH=' + _fmtNum3(h) +
-      ' | shift=' + _fmtNum3(shiftPt) +
-      ' | scale=(' + _fmtNum3(sx) + '%,' + _fmtNum3(sy) + '%)' +
-      ' | ' + _fmtFreeformPointsFromBounds(b, 'ptsBefore') +
-      ' | ' + _fmtFreeformPointsFromBounds(expectedOuter, 'ptsExpectedOuter')
-    );
-
-    function _resizeOne(it, label) {
-      var bb = _getItemBoundsForGradient(it);
-      try {
-        // For freeform payloads, resize the object itself (including geometry/pattern/gradient),
-        // while keeping center anchor, so clipping path geometry can remain unchanged.
-        it.resize(sx, sy, true, true, true, true, 100, Transformation.CENTER);
-        var aa = _getItemBoundsForGradient(it);
-        _pathBleedDebug(
-          'freeform compensate ' + kind +
-          ' | target=' + label +
-          ' | item=' + _itemRef(it) +
-          ' | before=' + _fmtBounds4(bb) +
-          ' | after=' + _fmtBounds4(aa) +
-          ' | shift=' + _fmtNum3(shiftPt) +
-          ' | scale=(' + _fmtNum3(sx) + '%,' + _fmtNum3(sy) + '%)' +
-          ' | ' + _fmtFreeformPointsFromBounds(bb, 'ptsTargetBefore') +
-          ' | ' + _fmtFreeformPointsFromBounds(aa, 'ptsTargetAfter')
-        );
-        return true;
-      } catch(_eFfR0) {return false;}
-    }
-
-    // Prefer direct NonNativeItem children where freeform data usually lives.
-    var adjustedAny = false;
-    try {
-      if(item.pageItems && item.pageItems.length) {
-        for(var i = 0; i < item.pageItems.length; i++) {
-          var k = item.pageItems[i];
-          if(!k) continue;
-          var kt = '';
-          try {kt = String(k.typename || '');} catch(_eFfK0) {kt = '';}
-          if(kt === 'NonNativeItem') {
-            if(_resizeOne(k, 'NonNativeItem')) adjustedAny = true;
-          }
-        }
-      }
-    } catch(_eFfR1) { }
-
-    if(adjustedAny) return true;
-
-    try {
-      // Fallback when no direct NonNativeItem could be resized.
-      var bBefore = _getItemBoundsForGradient(item);
-      item.resize(sx, sy, true, true, true, true, 100, Transformation.CENTER);
-      var bAfter = _getItemBoundsForGradient(item);
-      _pathBleedDebug(
-        'freeform compensate ' + kind +
-        ' | item=' + _itemRef(item) +
-        ' | before=' + _fmtBounds4(bBefore) +
-        ' | after=' + _fmtBounds4(bAfter) +
-        ' | shift=' + _fmtNum3(shiftPt) +
-        ' | scale=(' + _fmtNum3(sx) + '%,' + _fmtNum3(sy) + '%)'
-      );
-      return true;
-    } catch(_eFf0) {
-      _pathBleedDebug('freeform compensate ' + kind + ' | FAILED resize | item=' + _itemRef(item));
-      return false;
-    }
-  }
-
-  function _hasDirectNonNativeChild(item) {
-    if(!item) return false;
-    var kids = null;
-    try {kids = item.pageItems;} catch(_eNn0) {kids = null;}
-    if(!kids || !kids.length) return false;
-    for(var i = 0; i < kids.length; i++) {
-      var k = kids[i];
-      if(!k) continue;
-      try {
-        if(String(k.typename || '') === 'NonNativeItem') return true;
-      } catch(_eNn1) { }
-    }
-    return false;
-  }
-
-  // Final-target pass: adjust stops on the actual post-offset bleed objects.
-  // This handles cases where expand/offset creates a new target path that does
-  // not preserve the earlier compensated gradient object reference.
-  function _finalizeBleedGradientStopsByFinalItems(container, shiftPt, baselineSnapshot, geometryChanged) {
-    if(!container || !(shiftPt > 0)) return 0;
-    var adjusted = 0;
-    var geomChanged = !!geometryChanged;
-    var scanned = 0;
-    var skippedOriginalBranch = 0;
-    var skippedNoGradient = 0;
-    var skippedNonLinear = 0;
-    var skippedNoStops = 0;
-    var skippedNoOriginOrLength = 0;
-    var skippedNoMapped = 0;
-    var freeformGroupAdjusted = 0;
-    var stack = [];
-    try {stack.push(container);} catch(_eFgFin0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      scanned++;
-      // Freeform compensation is intentionally disabled to avoid appearance expansion/transforms.
-      function _one(kind) {
-        // Only target final geometry created for this run.
-        if(!_hasAncestorNamed(cur, _pbBleedGroupName)) {
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=not-in-this-run-bleed-group | item=' + _itemRef(cur));
-          return;
-        }
-        // Skip the preserved source-copy subtree; only final bleed geometry should be compensated here.
-        if(_hasAncestorNamed(cur, _pbOriginalGroupName)) {
-          skippedOriginalBranch++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=inside-original-snapshot | item=' + _itemRef(cur));
-          return;
-        }
-        var gc = _getGradientColorForKind(cur, kind);
-        if(!gc) {
-          skippedNoGradient++;
-          return;
-        }
-        var gradMode = _getCompensatableGradientMode(gc);
-        if(!gradMode) {
-          skippedNonLinear++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=unsupported-gradient | item=' + _itemRef(cur));
-          return;
-        }
-        if(!geomChanged) {
-          skippedNoMapped++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=offset-geometry-unchanged | mode=' + gradMode + ' | item=' + _itemRef(cur));
-          return;
-        }
-        var len = 0;
-        var ang = 0;
-        var org = null;
-        try {len = Number(gc.length || 0);} catch(_eFgFin1) {len = 0;}
-        try {ang = Number(gc.angle || 0);} catch(_eFgFin2) {ang = 0;}
-        try {if(gc.origin && gc.origin.length >= 2) org = [Number(gc.origin[0]), Number(gc.origin[1])];} catch(_eFgFin3) {org = null;}
-        if(!(len > 0)) len = _estimateGradientLengthFromItem(cur, ang);
-        if(!(len > 0)) {
-          skippedNoOriginOrLength++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=no-length | item=' + _itemRef(cur));
-          return;
-        }
-        var sourceStops = _readGradientStopRampPoints(gc);
-        if(!sourceStops || !sourceStops.length) {
-          skippedNoStops++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=no-stops | item=' + _itemRef(cur));
-          return;
-        }
-        if(!org) {
-          var bb = _getItemBoundsForGradient(cur);
-          if(bb && bb.length === 4) org = [Number(bb[0]), (Number(bb[1]) + Number(bb[3])) / 2];
-        }
-        if(!org) {
-          skippedNoOriginOrLength++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=no-origin | item=' + _itemRef(cur));
-          return;
-        }
-        if(gradMode === 'linear') {
-          var fitFinal = _fitGradientLineToItemBounds(cur, org, ang, len);
-          if(fitFinal && fitFinal.origin && fitFinal.origin.length >= 2 && fitFinal.length > 0) {
-            _pathBleedDebug(
-              'final-target bounds-fit ' + kind +
-              ' | item=' + _itemRef(cur) +
-              ' | shiftAlongAxis=' + _fmtNum3(fitFinal.shiftAlongAxis) +
-              ' | origin ' + _fmtPoint(org) + ' -> ' + _fmtPoint(fitFinal.origin) +
-              ' | length ' + _fmtNum3(len) + ' -> ' + _fmtNum3(fitFinal.length)
-            );
-            org = fitFinal.origin;
-            len = fitFinal.length;
-          }
-        }
-
-        var origLenPtFromFinal = (gradMode === 'radial')
-          ? (len - shiftPt)
-          : (len - (2 * shiftPt));
-        if(!(origLenPtFromFinal > 0)) origLenPtFromFinal = len;
-
-        var baselineStops = sourceStops;
-        var baselineLenPt = origLenPtFromFinal;
-        var baselineRec = null;
-        if(baselineSnapshot && baselineSnapshot.length) {
-          var targetBaseLenPt = (gradMode === 'radial')
-            ? (len - shiftPt)
-            : (len - (2 * shiftPt));
-          if(!(targetBaseLenPt > 0)) targetBaseLenPt = len;
-          var bestDiff = Number.MAX_VALUE;
-          for(var bi = 0; bi < baselineSnapshot.length; bi++) {
-            var rec = baselineSnapshot[bi];
-            if(!rec || rec.kind !== kind) continue;
-            var rLenPt = Number(rec.length || 0);
-            var diff = Math.abs(rLenPt - targetBaseLenPt);
-            if(diff < bestDiff) {bestDiff = diff; baselineRec = rec;}
-          }
-        }
-        if(baselineRec && baselineRec.stops && baselineRec.stops.length) baselineStops = baselineRec.stops.slice(0);
-        if(baselineRec && isFinite(baselineRec.length) && Number(baselineRec.length) > 0) baselineLenPt = Number(baselineRec.length);
-
-        _pathBleedDebug(
-          'final-target baseline ' + kind +
-          ' | item=' + _itemRef(cur) +
-          ' | finalLenPt=' + _fmtNum3(len) +
-          ' | origLenPtFromFinal=' + _fmtNum3(origLenPtFromFinal) +
-          ' | chosenBaselineLenPt=' + _fmtNum3(baselineLenPt) +
-          ' | baselineStops=' + _formatStops(baselineStops)
-        );
-
-        var mappedBaseline = _computeInwardRampPoints(baselineStops, baselineLenPt, shiftPt, 'final-target:' + _getGradientItemLabel(cur), gradMode);
-        if(!mappedBaseline || !mappedBaseline.length) {
-          skippedNoMapped++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=empty-mapped-baseline | item=' + _itemRef(cur));
-          return;
-        }
-
-        var mapped = null;
-        var panelVisibleStops = false;
-        var branch = '';
-        if(baselineStops.length <= 2) {
-          // Keep 2-stop behavior stable even when current gradient has panel-expanded duplicate endpoints.
-          panelVisibleStops = true;
-          branch = (sourceStops.length <= 2) ? 'two-stop-direct' : 'two-stop-expanded-source';
-          if(sourceStops.length <= 2) {
-            mapped = mappedBaseline.slice(0);
-          } else {
-            var leftNew = Number(mappedBaseline[0]);
-            var rightNew = Number(mappedBaseline[mappedBaseline.length - 1]);
-            if(!isFinite(leftNew)) leftNew = 0;
-            if(!isFinite(rightNew)) rightNew = 100;
-            if(rightNew < leftNew) {var _tmpLR = leftNew; leftNew = rightNew; rightNew = _tmpLR;}
-
-            var leftOld = Number(sourceStops[1]);
-            var rightOld = Number(sourceStops[sourceStops.length - 2]);
-            if(!isFinite(leftOld)) leftOld = 0;
-            if(!isFinite(rightOld)) rightOld = 100;
-            if(!(rightOld > leftOld)) {leftOld = 0; rightOld = 100;}
-
-            mapped = [];
-            var lastIdx = sourceStops.length - 1;
-            for(var si = 0; si < sourceStops.length; si++) {
-              if(si === 0) {mapped.push(0); continue;}
-              if(si === lastIdx) {mapped.push(100); continue;}
-              var rpOld = Number(sourceStops[si]);
-              if(!isFinite(rpOld)) rpOld = leftOld;
-              var tt = (rpOld - leftOld) / (rightOld - leftOld);
-              if(!isFinite(tt)) tt = 0;
-              if(tt < 0) tt = 0;
-              if(tt > 1) tt = 1;
-              mapped.push(leftNew + ((rightNew - leftNew) * tt));
-            }
-          }
-        } else {
-          // Multi-stop baseline: preserve full stop structure and remap all stops.
-          panelVisibleStops = false;
-          branch = (sourceStops.length === baselineStops.length) ? 'multi-stop-direct' : 'multi-stop-piecewise';
-          if(sourceStops.length === baselineStops.length) mapped = mappedBaseline.slice(0);
-          else mapped = _mapStopsThroughTransform(sourceStops, baselineStops, mappedBaseline);
-        }
-
-        if(!mapped || !mapped.length) {
-          skippedNoMapped++;
-          _pathBleedDebug('final-target skip | kind=' + kind + ' | reason=empty-mapped | branch=' + branch + ' | item=' + _itemRef(cur));
-          return;
-        }
-        _pathBleedDebug(
-          'final-target remap ' + kind +
-          ' | mode=' + gradMode +
-          ' | branch=' + branch +
-          ' | panelVisible=' + (panelVisibleStops ? 'yes' : 'no') +
-          ' | item=' + _itemRef(cur) +
-          ' | sourceStops=' + _formatStops(sourceStops) +
-          ' | baselineStops=' + _formatStops(baselineStops) +
-          ' | mappedBaseline=' + _formatStops(mappedBaseline) +
-          ' | mapped=' + _formatStops(mapped)
-        );
-        var rebuilt = _rebuildGradientColorWithNewGradient(gc, mapped, ang, org, len, {panelVisibleStops: panelVisibleStops});
-        var ok = false;
-        if(rebuilt.ok && rebuilt.color) ok = _setGradientColorForKind(cur, kind, rebuilt.color);
-        if(ok) {
-          adjusted++;
-          var agc = _getGradientColorForKind(cur, kind);
-          _pathBleedDebug(
-            'final-target pass ' + kind +
-            ' | item=' + _itemRef(cur) +
-            ' | len=' + _fmtNum3(len) +
-            ' | mapped=' + _formatStops(mapped) +
-            ' | after=' + _formatStops(_readGradientStopRampPoints(agc || gc)) +
-            ' | stopCount=' + _getGradientStopCount(agc || gc)
-          );
-        }
-      }
-      _one('fill');
-      _one('stroke');
-      _pushGradientChildren(cur, stack);
-    }
-    _pathBleedDebug(
-      'final-target summary | scanned=' + scanned +
-      ' | adjusted=' + adjusted +
-      ' | skipOriginalBranch=' + skippedOriginalBranch +
-      ' | skipNoGradient=' + skippedNoGradient +
-      ' | skipNonLinear=' + skippedNonLinear +
-      ' | skipNoStops=' + skippedNoStops +
-      ' | skipNoOriginOrLength=' + skippedNoOriginOrLength +
-      ' | skipNoMapped=' + skippedNoMapped +
-      ' | freeformGroupAdjusted=' + freeformGroupAdjusted
-    );
-    if(container) _captureGradientSnapshot(container, 'post-final-target-pass');
-    return adjusted;
-  }
-
-  function _forceSolidRedInContainer(container) {
-    if(!container) return 0;
-    var changed = 0;
-    var stack = [];
-    var red = new RGBColor();
-    red.red = 255; red.green = 0; red.blue = 0;
-    var noColor = new NoColor();
-    try {stack.push(container);} catch(_eFs0) { }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var did = false;
-      try {
-        if(typeof cur.filled !== 'undefined') {
-          cur.filled = true;
-          cur.fillColor = red;
-          try {if(typeof cur.stroked !== 'undefined') cur.stroked = false;} catch(_eFsStroke0) { }
-          try {if(typeof cur.strokeColor !== 'undefined') cur.strokeColor = noColor;} catch(_eFsStroke1) { }
-          did = true;
-        }
-      } catch(_eFs1) { }
-      if(!did) {
-        try {
-          if(cur.typename === "TextFrame" && cur.textRange && cur.textRange.characterAttributes) {
-            cur.textRange.characterAttributes.fillColor = red;
-            try {cur.textRange.characterAttributes.strokeColor = noColor;} catch(_eFsTxtStroke0) { }
-            did = true;
-          }
-        } catch(_eFs2) { }
-      }
-      if(did) {
-        changed++;
-        _pathBleedDebug('force-solid-red | item=' + _getGradientItemLabel(cur));
-      }
-      _pushGradientChildren(cur, stack);
-    }
-    try {app.redraw();} catch(_eFs3) { }
-    return changed;
-  }
-
-  function _drawGradientStopDebugLines(originalSnapshot, finalContainer) {
-    var out = {original: 0, bleed: 0, total: 0};
-
-    var debugGroup = null;
-    try {
-      var gItems = bleedLayer.groupItems;
-      for(var gi = gItems.length - 1; gi >= 0; gi--) {
-        try {
-          if(String(gItems[gi].name || '') === 'SRH_GRAD_DEBUG_LINES') gItems[gi].remove();
-        } catch(_eGdl0) { }
-      }
-      debugGroup = bleedLayer.groupItems.add();
-      debugGroup.name = 'SRH_GRAD_DEBUG_LINES';
-    } catch(_eGdl1) {debugGroup = null;}
-    if(!debugGroup) return out;
-
-    var abRect = null;
-    try {
-      var ai = doc.artboards.getActiveArtboardIndex();
-      abRect = doc.artboards[ai].artboardRect;
-    } catch(_eGdl2) {abRect = null;}
-    if(!abRect || abRect.length !== 4) return out;
-    var yTop = Number(abRect[1]);
-    var yBottom = Number(abRect[3]);
-    if(!isFinite(yTop) || !isFinite(yBottom)) return out;
-
-    var cOrigEnd = new RGBColor(); cOrigEnd.red = 0; cOrigEnd.green = 180; cOrigEnd.blue = 0;
-    var cOrigMid = new RGBColor(); cOrigMid.red = 120; cOrigMid.green = 220; cOrigMid.blue = 120;
-    var cFinalEnd = new RGBColor(); cFinalEnd.red = 255; cFinalEnd.green = 0; cFinalEnd.blue = 0;
-    var cFinalMid = new RGBColor(); cFinalMid.red = 0; cFinalMid.green = 170; cFinalMid.blue = 255;
-
-    function _addLine(x, isEndpoint, isOriginal) {
-      try {
-        var p = debugGroup.pathItems.add();
-        p.setEntirePath([[x, yTop], [x, yBottom]]);
-        p.stroked = true;
-        p.filled = false;
-        p.strokeWidth = _srh_pxStrokeDoc(isOriginal ? 1.6 : 1);
-        p.strokeColor = isOriginal
-          ? (isEndpoint ? cOrigEnd : cOrigMid)
-          : (isEndpoint ? cFinalEnd : cFinalMid);
-        return true;
-      } catch(_eGdl3) {return false;}
-    }
-
-    function _drawFromLine(origin, angle, len, stops, isOriginal) {
-      if(!origin || origin.length < 2 || !(len > 0) || !stops || !stops.length) return 0;
-      var rad = Number(angle || 0) * Math.PI / 180.0;
-      var dx = Math.cos(rad) * len;
-      var count = 0;
-      for(var i = 0; i < stops.length; i++) {
-        var rp = Number(stops[i]);
-        if(!isFinite(rp)) continue;
-        var x = Number(origin[0]) + (dx * (rp / 100.0));
-        if(!isFinite(x)) continue;
-        if(_addLine(x, (i === 0 || i === stops.length - 1), isOriginal)) count++;
-      }
-      return count;
-    }
-
-    // Draw final bleed lines first, then original lines so originals remain visible on top when overlapping.
-    if(finalContainer) {
-      var stack = [];
-      try {stack.push(finalContainer);} catch(_eGdl4) { }
-      while(stack.length) {
-        var cur = stack.pop();
-        if(!cur) continue;
-        function _drawFinalKind(kind) {
-          var gc = _getGradientColorForKind(cur, kind);
-          if(!_getCompensatableGradientMode(gc)) return;
-          var stops = _readGradientStopRampPoints(gc);
-          if(!stops || !stops.length) return;
-          var angle = 0, len = 0, origin = null;
-          try {angle = Number(gc.angle || 0);} catch(_eGdl5) {angle = 0;}
-          try {len = Number(gc.length || 0);} catch(_eGdl6) {len = 0;}
-          try {if(gc.origin && gc.origin.length >= 2) origin = [Number(gc.origin[0]), Number(gc.origin[1])];} catch(_eGdl7) {origin = null;}
-          if(!(len > 0)) len = _estimateGradientLengthFromItem(cur, angle);
-          if(!origin || !(len > 0)) return;
-          var fit = _fitGradientLineToItemBounds(cur, origin, angle, len);
-          if(fit && fit.origin && fit.origin.length >= 2 && fit.length > 0) {
-            origin = fit.origin;
-            len = fit.length;
-          }
-          out.bleed += _drawFromLine(origin, angle, len, stops, false);
-        }
-        _drawFinalKind('fill');
-        _drawFinalKind('stroke');
-        _pushGradientChildren(cur, stack);
-      }
-    }
-
-    if(originalSnapshot && originalSnapshot.length) {
-      for(var os = 0; os < originalSnapshot.length; os++) {
-        var rec = originalSnapshot[os];
-        if(!rec || !rec.origin || !rec.stops || !rec.stops.length) continue;
-        var o = [Number(rec.origin[0]), Number(rec.origin[1])];
-        var a = Number(rec.angle || 0);
-        var l = Number(rec.length || 0);
-        var fitO = _fitGradientLineToItemBounds(rec.item, o, a, l);
-        if(fitO && fitO.origin && fitO.origin.length >= 2 && fitO.length > 0) {
-          o = fitO.origin;
-          l = fitO.length;
-        }
-        out.original += _drawFromLine(o, a, l, rec.stops, true);
-      }
-    }
-
-    out.total = out.original + out.bleed;
-    return out;
-  }
-
-  // Back-compat shims for older cached JSX paths that may still call the
-  // previous snapshot-based gradient helpers.
-  function _collectGradientItems(container) {
-    return _captureGradientSnapshot(container);
-  }
-
-  function _compensateGradientScale(snapshot) {
-    return _shiftGradientBySnapshot(snapshot, offsetPt);
-  }
-
-  function _uniteContainerPathfinderAdd(container) {
-    if(!container) return false;
-    return _runOnSelection(container, function() {
-      try {app.executeMenuCommand('group');} catch(_eUpaG0) { }
-      try {app.executeMenuCommand('Live Pathfinder Add');} catch(_eUpa0) { }
-      try {app.executeMenuCommand('expandStyle');} catch(_eUpa1) { }
-      try {app.executeMenuCommand('ungroup');} catch(_eUpa2) { }
-    });
-  }
-
-  function _uniteContainer(container) {
-    if(!container) return false;
-    function _collectUniteTargets(root) {
-      var out = [];
-      var seen = [];
-      function _alreadySeen(it) {
-        for(var si = 0; si < seen.length; si++) {
-          if(seen[si] === it) return true;
-        }
-        return false;
-      }
-      function _pushIfValid(it) {
-        if(!it || _alreadySeen(it)) return;
-        var tn = '';
-        try {tn = String(it.typename || '');} catch(_eUT0) {tn = '';}
-        if(tn !== 'PathItem') return;
-        try {
-          if(it.parent && String(it.parent.typename || '') === 'CompoundPathItem') return;
-        } catch(_eUT1) { }
-        try {if(it.guides) return;} catch(_eUT2) { }
-        try {if(it.clipping) return;} catch(_eUT3) { }
-        seen.push(it);
-        out.push(it);
-      }
-      try {
-        var items = root.pageItems;
-        for(var i = 0; i < items.length; i++) _pushIfValid(items[i]);
-      } catch(_eUT4) {
-        _pushIfValid(root);
-      }
-      return out;
-    }
-    var targets = _collectUniteTargets(container);
-    if(!targets || targets.length < 2) return false;
-    var ok = _runOnSelection(targets, function() {
-      try {app.executeMenuCommand('group');} catch(_eUGrp) { }
-      try {app.executeMenuCommand('Live Pathfinder Add');} catch(_eU0) { }
-      try {app.executeMenuCommand('expandStyle');} catch(_eUEx0) { }
-      try {app.executeMenuCommand('ungroup');} catch(_eUUng0) { }
-    });
-    return !!ok;
-  }
-
-  var preSel = [];
-  preSel = _srh_selectionArray(doc);
-  _logSelectionGradientKinds(preSel, 'pre-guard-selection');
-  var freeformFallbackMode = _selectionHasFreeformLike(preSel);
-  if(freeformFallbackMode) {
-    _pathBleedDebug('freeform detect | selection contains NonNative/freeform | mode=offset-only');
-  }
-
-  var bleedLayer = _srh_getOrCreateLayer(doc, "bleed");
-  var originalLayer = _srh_getOrCreateLayer(doc, "original");
-  var cutLayer = createCutline ? _srh_getOrCreateLayer(doc, "cutline") : _srh_getLayerByName(doc, "cutline");
-  var _pbRunId = String(new Date().getTime());
-  var _pbBleedGroupName = 'SRH_BLEED_WORK__' + _pbRunId;
-  var _pbOriginalGroupName = 'SRH_ORIGINAL_SNAPSHOT__' + _pbRunId;
-  var _pbCutGroupName = 'SRH_CUTLINE_WORK__' + _pbRunId;
-  _srh_setBleedLayerOrder(cutLayer, originalLayer, bleedLayer);
-  try {originalLayer.visible = true; originalLayer.locked = false;} catch(_eOlShow0) { }
-  try {if(cutLayer) {cutLayer.visible = true; cutLayer.locked = false;} } catch(_eCutShow0) { }
-
-  // Snapshot selection because we'll move items to layers.
-  var sel = [];
-  sel = _srh_selectionArray(doc);
-  _pathBleedDebug('selection snapshot count=' + sel.length);
-  for(var ss = 0; ss < sel.length; ss++) _pathBleedDebug('selection[' + ss + '] ' + _itemRef(sel[ss]));
-
-  function _scanBleedSelectionEligibility(items) {
-    var out = {nativeCount: 0, textFrameCount: 0};
-    var stack = [];
-    for(var i = 0; i < items.length; i++) {
-      try {stack.push(items[i]);} catch(_eSbse0) { }
-    }
-    while(stack.length) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eSbse1) {tn = '';}
-      if(tn === 'TextFrame') {
-        out.textFrameCount++;
-        if(outlineText) out.nativeCount++;
-      } else if(tn === 'CompoundPathItem') {
-        out.nativeCount++;
+    // 4. Put the results in their slots.
+    var bounds = null;
+    var gradientIssues = 0, clipIssues = 0, gradients = {};
+    for(i = 0; i < pieces.length; i++) {
+      piece = pieces[i];
+      if(piece.kind === 'copy') {
+        bounds = _srh_bleedUnion(bounds, piece.shape.duplicate(piece.slot, END).visibleBounds);
         continue;
-      } else if(tn === 'PathItem') {
-        if(!_hasCompoundAncestor(cur)) out.nativeCount++;
       }
-      try {
-        if(cur.pageItems && cur.pageItems.length) {
-          for(var j = 0; j < cur.pageItems.length; j++) stack.push(cur.pageItems[j]);
+      if(piece.kind === 'clip') {
+        var masked = piece.shape.duplicate(piece.slot, END);
+        var mask = _srh_bleedClipPath(masked);
+        var maskOutline = _srh_bleedLeaves(piece.offsets[0].wrapper);
+        // The mask opens up, so the image or artwork behind it is the bleed.
+        var opened = !!mask && maskOutline.length === 1 && _srh_bleedReshapeMask(maskOutline[0], mask);
+        if(!opened) clipIssues++;
+        bounds = _srh_bleedUnion(bounds, (mask || masked).geometricBounds);
+        continue;
+      }
+      if(piece.stroke && piece.paint.filled) piece.shape.duplicate(piece.slot, END);
+      var offsets = piece.offsets || [];
+      for(j = 0; j < offsets.length; j++) {
+        var results = _srh_bleedLeaves(offsets[j].wrapper);
+        if(offsets[j].gradient && offsetPt > 0) {
+          var kept = false;
+          try {kept = results.length === 1 && _srh_bleedKeepGradient(doc, offsets[j].shape, results[0], gradients);} catch(_eKeep) {kept = false;}
+          if(!kept) gradientIssues++;
         }
-      } catch(_eSbse2) { }
-    }
-    return out;
-  }
-
-  var _selectionEligibility = _scanBleedSelectionEligibility(sel);
-  if(!_selectionEligibility.nativeCount) {
-    try {doc.selection = null;} catch(_eSelElig0) { }
-    try {if(originalLayer) originalLayer.visible = false;} catch(_eOlHideElig0) { }
-    if(_selectionEligibility.textFrameCount > 0) {
-      return _pathBleedWithDbg('Text must be outlined before using Bleed + Cutline.');
-    }
-    return _pathBleedWithDbg("No eligible items to offset. Doc gradient-fill objects: " + _countDocumentGradientFillObjects(doc) + ".");
-  }
-
-  var bleedGroup = null;
-  var originalGroup = null;
-  var cutGroup = null;
-  try {
-    bleedGroup = bleedLayer.groupItems.add();
-    bleedGroup.name = _pbBleedGroupName;
-  } catch(_eG0) { }
-  try {
-    originalGroup = originalLayer.groupItems.add();
-    originalGroup.name = _pbOriginalGroupName;
-  } catch(_eG1) {originalGroup = originalLayer;}
-  if(createCutline && cutLayer) {
-    try {cutLayer.visible = true; cutLayer.locked = false;} catch(_eCutShow1) { }
-    try {
-      cutGroup = cutLayer.groupItems.add();
-      cutGroup.name = _pbCutGroupName;
-    } catch(_eG2) {cutGroup = cutLayer;}
-  }
-
-  var originalCount = 0;
-  var cutCount = 0;
-  var movedCount = 0;
-  var originalItems = [];
-  var bleedWorkContainers = [];
-  var cutWorkContainers = [];
-  var docGradientFillCount = _countDocumentGradientFillObjects(doc);
-  _pathBleedDebug('doc gradient-fill object count=' + docGradientFillCount);
-  _pathBleedDebug('layers: bleed=' + (bleedLayer ? bleedLayer.name : 'n/a') + ', original=' + (originalLayer ? originalLayer.name : 'n/a') + ', cut=' + (cutLayer ? cutLayer.name : 'n/a'));
-
-  // First operation: move selected source artwork to the original layer/group.
-  for(var n0 = 0; n0 < sel.length; n0++) {
-    var src = sel[n0];
-    if(!src || src.locked || src.hidden) continue;
-    _pathBleedDebug('move->original candidate[' + n0 + '] ' + _itemRef(src));
-    try {
-      if(originalGroup) {
-        src.move(originalGroup, ElementPlacement.PLACEATEND);
-      } else {
-        src.move(originalLayer, ElementPlacement.PLACEATBEGINNING);
-      }
-      originalCount++;
-      originalItems.push(src);
-      _pathBleedDebug('move->original OK[' + n0 + ']');
-    } catch(_eMoveOrig0) { }
-  }
-
-  if(!originalCount) {
-    try {doc.selection = null;} catch(_eSelOrig0) { }
-    try {if(originalLayer) originalLayer.visible = false;} catch(_eOlHide0) { }
-    return _pathBleedWithDbg("No eligible items to move into original layer. Doc gradient-fill objects: " + docGradientFillCount + ".");
-  }
-
-  // Second pass: duplicate from originals into cutline/bleed work layers.
-  for(var n = 0; n < originalItems.length; n++) {
-    var item = originalItems[n];
-    if(!item) continue;
-    _pathBleedDebug('duplicate source[' + n + '] ' + _itemRef(item));
-    var bleedTargetContainer = bleedGroup || bleedLayer;
-    var cutTargetContainer = cutGroup || cutLayer;
-
-    if(bleedGroup) {
-      try {
-        bleedTargetContainer = bleedGroup.groupItems.add();
-        bleedTargetContainer.name = 'SRH_BLEED_ITEM__' + _pbRunId + '__' + n;
-        bleedWorkContainers.push(bleedTargetContainer);
-      } catch(_eDupBleedGrp0) {
-        bleedTargetContainer = bleedGroup;
-      }
-    }
-    if(createCutline && cutGroup) {
-      try {
-        cutTargetContainer = cutGroup.groupItems.add();
-        cutTargetContainer.name = 'SRH_CUT_ITEM__' + _pbRunId + '__' + n;
-        cutWorkContainers.push(cutTargetContainer);
-      } catch(_eDupCutGrp0) {
-        cutTargetContainer = cutGroup;
-      }
-    }
-
-    if(createCutline && cutTargetContainer) {
-      try {cutCount += _duplicateNativePathsFromItem(item, cutTargetContainer, 'cut', {outlineText: outlineText});} catch(_eDupCut) { }
-    }
-
-    if(bleedTargetContainer) {
-      try {movedCount += _duplicateNativePathsFromItem(item, bleedTargetContainer, 'bleed', {outlineText: outlineText});} catch(_eDupBleed0) { }
-    } else {
-      try {movedCount += _duplicateNativePathsFromItem(item, bleedLayer, 'bleed-layer', {outlineText: outlineText});} catch(_eDupBleed1) { }
-    }
-  }
-
-  function _logCutlineGeometry(container, label) {
-    if(!pathBleedDebugVerbose || !container) return;
-    var stack = [];
-    var idx = 0;
-    try {stack.push(container);} catch(_eLcg0) { }
-    _pathBleedDebug('cutline-geom START ' + (label || '') + ' | root=' + _itemRef(container));
-    while(stack.length && idx < 80) {
-      var cur = stack.pop();
-      if(!cur) continue;
-      idx++;
-      var tn = '';
-      try {tn = String(cur.typename || '');} catch(_eLcg1) {tn = ''; }
-      if(tn === 'PathItem' || tn === 'CompoundPathItem' || tn === 'GroupItem') {
-        var vb = null;
-        var gb = null;
-        var filled = 'n/a';
-        var stroked = 'n/a';
-        var strokeWidth = 'n/a';
-        var strokeColor = 'n/a';
-        var fillColor = 'n/a';
-        try {vb = cur.visibleBounds;} catch(_eLcg2) {vb = null; }
-        try {gb = cur.geometricBounds;} catch(_eLcg3) {gb = null; }
-        try {filled = (typeof cur.filled === 'undefined') ? 'n/a' : String(!!cur.filled);} catch(_eLcg4) { }
-        try {stroked = (typeof cur.stroked === 'undefined') ? 'n/a' : String(!!cur.stroked);} catch(_eLcg5) { }
-        try {strokeWidth = (typeof cur.strokeWidth === 'undefined') ? 'n/a' : _fmtNum3(Number(cur.strokeWidth || 0));} catch(_eLcg6) { }
-        try {
-          if(cur.strokeColor) strokeColor = String(cur.strokeColor.typename || '');
-          if(cur.strokeColor && cur.strokeColor.spot) strokeColor += ':' + String(cur.strokeColor.spot.name || '');
-        } catch(_eLcg7) { }
-        try {
-          if(cur.fillColor) fillColor = String(cur.fillColor.typename || '');
-          if(cur.fillColor && cur.fillColor.spot) fillColor += ':' + String(cur.fillColor.spot.name || '');
-        } catch(_eLcg8) { }
-        _pathBleedDebug(
-          'cutline-geom item | idx=' + idx +
-          ' | type=' + tn +
-          ' | vb=' + _fmtBounds4(vb) +
-          ' | gb=' + _fmtBounds4(gb) +
-          ' | filled=' + filled +
-          ' | stroked=' + stroked +
-          ' | strokeWidth=' + strokeWidth +
-          ' | strokeColor=' + strokeColor +
-          ' | fillColor=' + fillColor +
-          ' | ref=' + _itemRef(cur)
-        );
-      }
-      try {
-        if(cur.pageItems && cur.pageItems.length) {
-          for(var i = 0; i < cur.pageItems.length; i++) stack.push(cur.pageItems[i]);
+        for(var r = 0; r < results.length; r++) {
+          bounds = _srh_bleedUnion(bounds, outlineStroke ? results[r].geometricBounds : results[r].visibleBounds);
+          results[r].move(piece.slot, END);
         }
-      } catch(_eLcg9) { }
-    }
-    _pathBleedDebug('cutline-geom END ' + (label || '') + ' | scanned=' + idx);
-  }
-  _pathBleedDebug('duplicate summary | originals=' + originalCount + ' | movedToBleed=' + movedCount + ' | cutDup=' + cutCount);
-  var bleedContainerRef = bleedGroup || bleedLayer;
-  var _bleedNativeCount = 0;
-  if(bleedWorkContainers && bleedWorkContainers.length) {
-    for(var _bw = 0; _bw < bleedWorkContainers.length; _bw++) {
-      _bleedNativeCount += _extractNativePathSources(bleedWorkContainers[_bw], 'bleed-after-duplicate[' + _bw + ']');
-    }
-  } else {
-    _bleedNativeCount = _extractNativePathSources(bleedContainerRef, 'bleed-after-duplicate');
-  }
-  if(_bleedNativeCount > 0) movedCount = _bleedNativeCount;
-  _pathBleedDebug('bleed native summary | pathCount=' + _bleedNativeCount + ' | movedToBleed=' + movedCount);
-  _auditStructure(bleedGroup || bleedLayer, 'bleed-after-duplicate');
-  if(createCutline && cutGroup) _auditStructure(cutGroup, 'cut-after-duplicate');
-
-  if(!movedCount) {
-    try {doc.selection = null;} catch(_eSel0) { }
-    try {if(originalLayer) originalLayer.visible = false;} catch(_eOlHide1) { }
-    return _pathBleedWithDbg("No eligible items to offset. Doc gradient-fill objects: " + docGradientFillCount + ".");
-  }
-
-  // Secondary guard: some freeform payloads are only detectable after duplication into bleed group.
-  var _postDupFreeformLike = false;
-  var _postDupNonNativeCount = 0;
-  try {_postDupFreeformLike = !!(bleedGroup && _itemHasFreeformLike(bleedGroup));} catch(_eFfGuardPd0) {_postDupFreeformLike = false;}
-  try {_postDupNonNativeCount = bleedGroup ? _countNonNativeItems(bleedGroup) : 0;} catch(_eFfGuardPd1) {_postDupNonNativeCount = 0;}
-  _pathBleedDebug('post-duplicate guard | freeformLike=' + (_postDupFreeformLike ? 'yes' : 'no') + ' | nonNativeCount=' + _postDupNonNativeCount);
-  if(bleedGroup && (_postDupFreeformLike || _postDupNonNativeCount > 0)) {
-    _logSelectionGradientKinds([bleedGroup], 'post-duplicate-bleed-group');
-    _pathBleedDebug('freeform detect | duplicated bleed content contains NonNative/freeform | mode=offset-only');
-    freeformFallbackMode = true;
-  }
-
-  // Hard isolate processing from originals: never restore commands onto original selection.
-  try {doc.selection = null;} catch(_eSelIso0) { }
-
-  // Keep bleed geometry based on the original native path copy.
-  // Do not outline/expand bleed work items before offset, otherwise the bleed
-  // can become derived from expanded stroke/cutline geometry instead of source paths.
-  var closedOpenPathCount = 0;
-  if(autoCloseOpenPaths) {
-    closedOpenPathCount = _closeOpenPathsInContainer(bleedGroup || bleedLayer, 'bleed-pre-offset');
-  }
-  _logContainerState(bleedGroup || bleedLayer, 'pre-offset-container');
-  var _preOffsetPathMetrics = _collectPathMetrics(bleedGroup || bleedLayer);
-  _logPathMetrics('pre-offset', _preOffsetPathMetrics);
-  var _preOffsetNonNativeCount = _scanForNonNative(bleedGroup || bleedLayer, 'pre-offset');
-  if(_preOffsetNonNativeCount > 0) {
-    _pathBleedDebug('freeform detect | pre-offset container contains NonNativeItem | mode=offset-only');
-    freeformFallbackMode = true;
-  }
-  var gradientSnapshot = _captureGradientSnapshot(bleedGroup || bleedLayer, 'pre-offset');
-  var _bleedOffsetTargets = _collectNativePathRoots(bleedGroup || bleedLayer);
-  var _offsetResult = null;
-  if(_bleedOffsetTargets && _bleedOffsetTargets.length) {
-    var _bleedApplied = 0;
-    var _bleedChanged = 0;
-    _pathBleedDebug('bleed offset targets | count=' + _bleedOffsetTargets.length);
-    for(var _bti = 0; _bti < _bleedOffsetTargets.length; _bti++) {
-      var _bleedTarget = _bleedOffsetTargets[_bti];
-      if(!_bleedTarget) continue;
-      var _bleedJoinInfo = _getOffsetJoinInfoFromItem(_bleedTarget);
-      var _bleedStrokeWidth = 0;
-      var _bleedHasStroke = false;
-      try {
-        _bleedHasStroke = !!_bleedTarget.stroked;
-        _bleedStrokeWidth = Number(_bleedTarget.strokeWidth || 0);
-      } catch(_eBst0) {
-        _bleedHasStroke = false;
-        _bleedStrokeWidth = 0;
       }
-      _pathBleedDebug(
-        'bleed offset target | idx=' + _bti +
-        ' | ref=' + _itemRef(_bleedTarget) +
-        ' | join=' + _bleedJoinInfo.joinName +
-        ' | joinType=' + _bleedJoinInfo.joinType +
-        ' | miterLimit=' + _fmtNum3(_bleedJoinInfo.miterLimit) +
-        ' | stroked=' + (_bleedHasStroke ? 'yes' : 'no') +
-        ' | strokeWidth=' + _fmtNum3(_bleedStrokeWidth)
-      );
-      var _bleedTargetResult = null;
-      if(_bleedHasStroke && _bleedStrokeWidth > 0.01) {
-        var _bleedCenterShift = offsetPt / 2;
-        _pathBleedDebug(
-          'bleed offset target mode | idx=' + _bti +
-          ' | mode=stroke-band' +
-          ' | centerShift=' + _fmtNum3(_bleedCenterShift) +
-          ' | strokeWidthBefore=' + _fmtNum3(_bleedStrokeWidth) +
-          ' | strokeWidthAfter=' + _fmtNum3(_bleedStrokeWidth + offsetPt)
-        );
-        _bleedTargetResult = _applyOffsetToContainer(_bleedTarget, _bleedCenterShift, {
-          joinType: _bleedJoinInfo.joinType,
-          miterLimit: _bleedJoinInfo.miterLimit
-        });
-        try {_bleedTarget.strokeWidth = _bleedStrokeWidth + offsetPt;} catch(_eBst1) { }
-      } else {
-        _pathBleedDebug('bleed offset target mode | idx=' + _bti + ' | mode=plain-offset');
-        _bleedTargetResult = _applyOffsetToContainer(_bleedTarget, offsetPt, {
-          joinType: _bleedJoinInfo.joinType,
-          miterLimit: _bleedJoinInfo.miterLimit
-        });
-      }
-      if(_bleedTargetResult && _bleedTargetResult.applied) _bleedApplied++;
-      if(_bleedTargetResult && _bleedTargetResult.changed) _bleedChanged++;
     }
-    _offsetResult = {applied: (_bleedApplied > 0), changed: (_bleedChanged > 0)};
-    _pathBleedDebug('bleed offset summary | targetsApplied=' + _bleedApplied + ' | targetsChanged=' + _bleedChanged);
-  } else {
-    _offsetResult = _applyOffsetToContainer(bleedGroup || bleedLayer, offsetPt);
-  }
-  var removedInnerContours = 0;
-  var _postOffsetPathMetrics = _collectPathMetrics(bleedGroup || bleedLayer);
-  _logPathMetrics('post-offset', _postOffsetPathMetrics);
-  _logPathMetricsDelta(_preOffsetPathMetrics, _postOffsetPathMetrics, 'offset');
-  var offsetApplied = false;
-  var offsetGeometryChanged = false;
-  if(typeof _offsetResult === 'boolean') {
-    offsetApplied = _offsetResult;
-    offsetGeometryChanged = _offsetResult;
-  } else {
-    try {offsetApplied = !!_offsetResult.applied;} catch(_eOr0) {offsetApplied = false;}
-    try {offsetGeometryChanged = !!_offsetResult.changed;} catch(_eOr1) {offsetGeometryChanged = false;}
-  }
-  _logContainerState(bleedGroup || bleedLayer, 'after-offset-before-comp');
-  var gradientAdjusted = 0;
-  if(offsetGeometryChanged) {
-    gradientAdjusted = _shiftGradientBySnapshot(gradientSnapshot, offsetPt, bleedGroup || bleedLayer);
-    if(gradientAdjusted < 1) gradientAdjusted = _shiftGradientInContainer(bleedGroup || bleedLayer, offsetPt);
-  } else {
-    _pathBleedDebug('skip compensation | reason=offset-geometry-unchanged');
-  }
-  var finalTargetAdjusted = 0;
-  _pathBleedDebug('gradient compensation count=' + gradientAdjusted);
-  _logContainerState(bleedGroup || bleedLayer, 'after-comp');
-  var forcedGradientPassCount = 0;
-  if(forceBleedStopTest2080) {
-    forcedGradientPassCount = _forceGradientStopsInContainer(bleedGroup || bleedLayer, 20, 80);
-    _pathBleedDebug('forced gradient 20/80 post-pass count=' + forcedGradientPassCount);
-  }
-  var forcedSolidRedCount = 0;
-  if(forceBleedSolidRedTest) {
-    forcedSolidRedCount = _forceSolidRedInContainer(bleedLayer);
-    _pathBleedDebug('forced solid-red post-pass count=' + forcedSolidRedCount + ' (container=bleedLayer)');
-  }
-  _logContainerState(bleedLayer, 'final-bleed-layer');
 
-  var gradientDebugLineCount = 0;
-  var gradientDebugLineOriginalCount = 0;
-  var gradientDebugLineFinalCount = 0;
-  if(drawGradientStopDebugLines) {
-    var dbgLines = _drawGradientStopDebugLines(gradientSnapshot, bleedLayer);
-    if(dbgLines) {
-      gradientDebugLineCount = Number(dbgLines.total || 0);
-      gradientDebugLineOriginalCount = Number(dbgLines.original || 0);
-      gradientDebugLineFinalCount = Number(dbgLines.bleed || 0);
-    }
-  } else {
-    try {
-      var _dbgGroups = bleedLayer.groupItems;
-      for(var _dgi = _dbgGroups.length - 1; _dgi >= 0; _dgi--) {
-        try {
-          if(String(_dbgGroups[_dgi].name || '') === 'SRH_GRAD_DEBUG_LINES') _dbgGroups[_dgi].remove();
-        } catch(_eDbgRm1) { }
-      }
-    } catch(_eDbgRm0) { }
-  }
-
-  if(createCutline && cutGroup) {
-    var _cutContainers = (cutWorkContainers && cutWorkContainers.length) ? cutWorkContainers : [cutGroup];
-    cutCount = 0;
-    for(var _cci = 0; _cci < _cutContainers.length; _cci++) {
-      var _cutContainer = _cutContainers[_cci];
-      if(!_cutContainer) continue;
-      var _cutPathCountBefore = _countPathLikeItems(_cutContainer);
-      _pathBleedDebug('cutline path summary | container=' + _cci + ' | pathCount=' + _cutPathCountBefore + ' | cutDup=' + cutCount);
-      _logCutlineGeometry(_cutContainer, 'before-processing[' + _cci + ']');
-      if(outlineText) _outlineTextInContainer(_cutContainer);
-      if(outlineStroke) {
-        var _cutStrokeWidthPt = _getMaxStrokeWidthInContainer(_cutContainer);
-        var _cutStrokeOffsetPt = _cutStrokeWidthPt / 2;
-        _pathBleedDebug('cutline outline-stroke fallback | container=' + _cci + ' | strokeWidthPt=' + _fmtNum3(_cutStrokeWidthPt) + ' | offsetPt=' + _fmtNum3(_cutStrokeOffsetPt));
-        if(_cutStrokeOffsetPt > 0.01) {
-          var _cutTargets = _collectNativePathRoots(_cutContainer);
-          var _cutTargetApplied = 0;
-          var _cutTargetChanged = 0;
-          _pathBleedDebug('cutline outline-stroke targets | container=' + _cci + ' | count=' + _cutTargets.length);
-          for(var _cti = 0; _cti < _cutTargets.length; _cti++) {
-            var _cutTarget = _cutTargets[_cti];
-            if(!_cutTarget) continue;
-            var _cutJoinInfo = _getOffsetJoinInfoFromItem(_cutTarget);
-            _pathBleedDebug(
-              'cutline outline-stroke target | container=' + _cci +
-              ' | idx=' + _cti +
-              ' | ref=' + _itemRef(_cutTarget) +
-              ' | join=' + _cutJoinInfo.joinName +
-              ' | joinType=' + _cutJoinInfo.joinType +
-              ' | miterLimit=' + _fmtNum3(_cutJoinInfo.miterLimit)
-            );
-            var _cutOffsetResult = _applyOffsetToContainer(_cutTarget, _cutStrokeOffsetPt, {
-              joinType: _cutJoinInfo.joinType,
-              miterLimit: _cutJoinInfo.miterLimit
-            });
-            if(_cutOffsetResult && _cutOffsetResult.applied) _cutTargetApplied++;
-            if(_cutOffsetResult && _cutOffsetResult.changed) _cutTargetChanged++;
+    // 5. Cutlines, from the outlines before any bleed.
+    var cutCount = 0;
+    if(createCutline) {
+      var cutItems = {}, needWeld = false;
+      for(i = 0; i < pieces.length; i++) {
+        piece = pieces[i];
+        if(piece.kind === 'copy') continue;
+        if(!cutItems[piece.item]) {
+          cutItems[piece.item] = cutGroup.groupItems.add();
+          cutItems[piece.item].move(cutGroup, END);
+        }
+        var cutParent = cutItems[piece.item];
+        if(piece.stroke) {
+          // Fill and stroke are always joined, so there is one line round both.
+          var cutLeaves = _srh_bleedLeaves(piece.stroke);
+          var strokeParent = cutParent;
+          if(!autoWeld && cutLeaves.length > 1) {
+            strokeParent = cutParent.groupItems.add();
+            needWeld = true;
           }
-          _pathBleedDebug(
-            'cutline outline-stroke summary | container=' + _cci +
-            ' | pathCount=' + _countPathLikeItems(_cutContainer) +
-            ' | targetsApplied=' + _cutTargetApplied +
-            ' | targetsChanged=' + _cutTargetChanged
-          );
-          _logCutlineGeometry(_cutContainer, 'after-outline-stroke-offset[' + _cci + ']');
-        } else {
-          _pathBleedDebug('cutline outline-stroke summary | container=' + _cci + ' | skipped | reason=no-stroke-width');
+          for(j = 0; j < cutLeaves.length; j++) cutLeaves[j].duplicate(strokeParent, END);
+          if(strokeParent !== cutParent) strokeParent.applyEffect(_SRH_FX_WELD);
+        } else (piece.kind === 'clip' ? _srh_bleedClipPath(piece.shape) : piece.shape).duplicate(cutParent, END);
+      }
+      for(var key in cutItems) {
+        if(!cutItems.hasOwnProperty(key)) continue;
+        var itemLeaves = _srh_bleedLeaves(cutItems[key]);
+        for(j = 0; j < itemLeaves.length; j++) {
+          var subpaths = _srh_bleedSubpaths(itemLeaves[j]);
+          for(var q = 0; q < subpaths.length; q++) {
+            try {if(subpaths[q].clipping) subpaths[q].clipping = false;} catch(_eCutClip) { }
+            if(!subpaths[q].closed && autoClose) subpaths[q].closed = true;
+            subpaths[q].stroked = false;
+            subpaths[q].filled = true;
+            subpaths[q].fillColor = new GrayColor();
+          }
+        }
+        if(autoWeld && _srh_bleedAnyOverlap(itemLeaves)) {
+          cutItems[key].applyEffect(_SRH_FX_WELD);
+          needWeld = true;
         }
       }
-      _setCutlineStyleOnItem(_cutContainer, {outlineText: outlineText, outlineStroke: false});
-      _logCutlineGeometry(_cutContainer, 'after-style-before-prune[' + _cci + ']');
-      _pruneCutlineContainer(_cutContainer);
-      _auditStructure(_cutContainer, 'cut-after-style[' + _cci + ']');
-      _logCutlineGeometry(_cutContainer, 'after-style[' + _cci + ']');
-      if(autoWeld) {
-        var welded = _uniteContainerPathfinderAdd(_cutContainer);
-        if(!welded) welded = _uniteContainer(_cutContainer);
-        _setCutlineStyleOnItem(_cutContainer, {outlineText: false, outlineStroke: false});
-        _logCutlineGeometry(_cutContainer, 'after-weld-before-prune[' + _cci + ']');
-        _pruneCutlineContainer(_cutContainer);
-        _auditStructure(_cutContainer, 'cut-after-weld[' + _cci + ']');
-        _logCutlineGeometry(_cutContainer, 'after-weld[' + _cci + ']');
-      }
-      var _cutPathCountAfter = _countPathLikeItems(_cutContainer);
-      if(_cutPathCountAfter > 0) cutCount += _cutPathCountAfter;
-      _pruneCutlineContainer(_cutContainer);
-      _auditStructure(_cutContainer, 'cut-final[' + _cci + ']');
-      _logCutlineGeometry(_cutContainer, 'final[' + _cci + ']');
+      if(needWeld) _srh_bleedCommandOn(doc, cutGroup, function() {app.executeMenuCommand('expandStyle');});
     }
+    if(cutGroup) {
+      var cutColor = _srh_getCutContourColor(doc);
+      var cutWidth = _srh_pxStrokeDoc(1);
+      var allCuts = _srh_bleedLeaves(cutGroup);
+      cutCount = allCuts.length;
+      for(i = 0; i < allCuts.length; i++) bounds = _srh_bleedUnion(bounds, allCuts[i].geometricBounds);
+      if(weedBorder && bounds) {
+        var border = cutGroup.pathItems.rectangle(bounds[1] + weedPt, bounds[0] - weedPt, (bounds[2] - bounds[0]) + weedPt * 2, (bounds[1] - bounds[3]) + weedPt * 2);
+        border.name = 'Weed border';
+        allCuts.push(border);
+      }
+      for(i = 0; i < allCuts.length; i++) {
+        var lines = _srh_bleedSubpaths(allCuts[i]);
+        for(j = 0; j < lines.length; j++) {
+          lines[j].filled = false;
+          lines[j].stroked = true;
+          lines[j].strokeWidth = cutWidth;
+          lines[j].strokeColor = cutColor;
+          lines[j].strokeDashes = [];
+        }
+      }
+    }
+
+    // 6. Tidy up, and only now move the originals away.
+    strokeGroup.remove();
+    offsetGroup.remove();
+    for(i = 0; i < pieces.length; i++) if(pieces[i].own) {try {pieces[i].shape.remove();} catch(_eGlyph) { }}
+    if(!offsetPt) bleedGroup.name = 'SRH_PRINT__' + runId;
+    var originalGroup = addWork(originalLayer, 'SRH_ORIGINAL__' + runId);
+    for(i = 0; i < sources.length; i++) {sources[i].move(originalGroup, END); counts.items++;}
+    _srh_setBleedLayerOrder(cutLayer, originalLayer, bleedLayer);
+    originalLayer.visible = false;
+    doc.selection = null;
+    try {doc.activeLayer = (previousLayer === originalLayer) ? bleedLayer : previousLayer;} catch(_eActive) { }
+
+    var message = (offsetPt > 0 ? 'Added ' + offsetMm + ' mm bleed to ' : 'Prepared ') + counts.items + (counts.items === 1 ? ' item' : ' items');
+    if(createCutline) message += ', ' + cutCount + (cutCount === 1 ? ' cutline' : ' cutlines');
+    if(weedBorder) message += ', weed border at ' + weedMm + ' mm';
+    message += '.';
+    if(counts.noOutline) message += ' ' + counts.noOutline + ' without a vector outline (images, symbols, meshes) copied as is, with no bleed or cutline.';
+    if(counts.text) message += ' ' + counts.text + ' text left as is, because "Outline text" is off.';
+    if(clipIssues) message += ' Check ' + clipIssues + ' clipping mask(s): the mask could not be enlarged.';
+    if(gradientIssues) message += ' Check ' + gradientIssues + ' gradient(s): the colours may have shifted.';
+    return message;
+  } catch(error) {
+    for(var w = 0; w < work.length; w++) {
+      // Never remove a group that already holds the originals.
+      if(sources.length && counts.items && w === work.length - 1) break;
+      try {work[w].remove();} catch(_eUndo) { }
+    }
+    try {doc.selection = null;} catch(_eUndoSel) { }
+    return 'Error: Bleed could not be added, and the artwork was not changed. ' + (error && error.message ? error.message : error) + (error && error.line ? ' (line ' + error.line + ')' : '');
+  } finally {
+    app.userInteractionLevel = previousAlerts;
   }
-
-  // Run final-target compensation after offset output is fully materialized on bleed layer.
-  try {app.redraw();} catch(_ePbRt0) { }
-  _pathBleedDebug('final-target precheck | offsetGeometryChanged=' + (offsetGeometryChanged ? 'yes' : 'no'));
-  finalTargetAdjusted = _finalizeBleedGradientStopsByFinalItems(bleedLayer, offsetPt, gradientSnapshot, offsetGeometryChanged);
-  _pathBleedDebug('final-target gradient stop pass count=' + finalTargetAdjusted);
-  _logContainerState(bleedLayer, 'after-final-target-pass');
-
-  var offsetCount = _countPathLikeItems(bleedGroup || bleedLayer);
-  try {doc.selection = null;} catch(_eSel1) { }
-
-  var msg = "Path bleed applied (grouped). Originals: " + originalCount + ", targets: " + movedCount + ", bleed paths: " + offsetCount;
-  msg += ", doc gradient-fill objects: " + docGradientFillCount;
-  if(gradientAdjusted > 0) msg += ", gradients compensated: " + gradientAdjusted;
-  if(finalTargetAdjusted > 0) msg += ", final-target gradients adjusted: " + finalTargetAdjusted;
-  if(closedOpenPathCount > 0) msg += ", open paths auto-closed: " + closedOpenPathCount;
-  if(forceBleedStopTest2080) msg += ", forced-gradient-20/80 pass: " + forcedGradientPassCount;
-  if(forceBleedSolidRedTest) msg += ", forced-solid-red pass: " + forcedSolidRedCount;
-  if(createCutline) msg += ", cutlines created: " + cutCount + (autoWeld ? " (auto-weld on)" : " (auto-weld off)");
-  if(drawGradientStopDebugLines) msg += ", gradient debug lines: " + gradientDebugLineCount + " (original: " + gradientDebugLineOriginalCount + ", bleed: " + gradientDebugLineFinalCount + ")";
-  if(!offsetApplied) msg += ". Note: Offset effect fallback was limited on this selection.";
-  _srh_setBleedLayerOrder(cutLayer, originalLayer, bleedLayer);
-  try {if(originalLayer) originalLayer.visible = false;} catch(_eOlHide2) { }
-  return _pathBleedWithDbg(msg);
 }
 
 function _srh_transform_getBounds(item, includeStroke) {
