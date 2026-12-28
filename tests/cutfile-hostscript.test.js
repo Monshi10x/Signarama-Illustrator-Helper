@@ -23,23 +23,22 @@ test('cutfile artboards are centered on the initial maximum-size canvas', () => 
   assert.match(hostscript, /artboardRect\s*=\s*\[artLeft, artTop, artRight, artBottom\]/);
 });
 
-test('cutfile refresh returns before changing an already-current label', () => {
+test('cutfile refresh returns before changing a label that is current and fits', () => {
   const resize = functionSource('_srh_cutfileResizeFilePathTextToArtboard', 'signarama_helper_cutfile_refreshFilePathLabels');
-  assert.match(resize, /if\(currentContents === filePath\) return false/);
+  assert.match(resize, /if\(currentContents === filePath && isFitted\) return false/);
   assert.ok(resize.indexOf('currentContents === filePath') < resize.indexOf('tf.contents = filePath'));
 });
 
 test('cutfile refresh is narrowly scoped and never saves or changes Illustrator context', () => {
   const refresh = functionSource('signarama_helper_cutfile_refreshFilePathLabels', 'signarama_helper_makeRouterCutfile');
   assert.match(refresh, /doc\.layers\.getByName\(_SRH_CUTFILE_LABEL_LAYER_NAME\)/);
-  assert.match(refresh, /nm === _SRH_CUTFILE_FILE_PATH_TEXT_NAME \|\| note === _SRH_CUTFILE_FILE_PATH_TEXT_NAME/);
+  assert.match(refresh, /_srh_filePathLabels\(layer\)/);
   assert.doesNotMatch(refresh, /doc\.save\s*\(/);
   assert.doesNotMatch(refresh, /doc\.selection\s*=/);
   assert.doesNotMatch(refresh, /doc\.activeLayer\s*=/);
   assert.doesNotMatch(refresh, /setActiveArtboardIndex|getActiveArtboardIndex/);
   assert.doesNotMatch(refresh, /app\.redraw\s*\(|app\.executeMenuCommand\s*\(/);
-  assert.match(refresh, /'Updated ' \+ updated \+ ' cutfile file path label\(s\)\.'/);
-  assert.match(refresh, /'No cutfile file path labels updated\.'/);
+  assert.match(refresh, /'Updated ' \+ updated \+ ' file path label\(s\)\.'/);
 });
 
 test('cutfile creation fits the view to the fitted artboard', () => {

@@ -39,7 +39,8 @@ test('toast UI suppresses routine informational and success messages', () => {
 });
 
 test('transform offers all-artboard sizing and move controls', () => {
-  assert.match(html, /option value="artboardsAll"/);
+  assert.match(html, /name="transformModeChoice" value="artboardsAll"/);
+  assert.match(html, /<input type="hidden" id="transformMode"/);
   assert.match(html, /id="transformMoveMode"/);
   assert.match(html, /id="btnTransformMove"/);
   assert.match(main, /atlas_transform_move/);

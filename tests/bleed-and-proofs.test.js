@@ -15,8 +15,8 @@ test('Bleed + Cutline selects one group per command and hides Illustrator warnin
 });
 
 test('every bleed option in the panel is sent to Illustrator', () => {
-  for(const id of ['pathBleedAmount', 'pathBleedCutline', 'pathBleedOutlineText', 'pathBleedOutlineStroke', 'pathBleedAutoWeld', 'pathBleedAutoCloseOpen', 'pathBleedWeedBorder', 'pathBleedWeedOffset', 'pathBleedStatus']) {assert.match(html, new RegExp('id="' + id + '"')); assert.ok(main.includes("$('" + id + "')"), id);}
-  for(const key of ['weedBorder', 'weedOffsetMm']) assert.ok(main.includes(key + ': ' + key));
+  for(const id of ['pathBleedAmount', 'pathBleedCutline', 'pathBleedOutlineText', 'pathBleedOutlineStroke', 'pathBleedAutoWeld', 'pathBleedAutoCloseOpen', 'pathBleedWeedBorder', 'pathBleedWeedOffset', 'pathBleedWeedWidth', 'pathBleedStatus']) {assert.match(html, new RegExp('id="' + id + '"')); assert.ok(main.includes("$('" + id + "')"), id);}
+  for(const key of ['weedBorder', 'weedOffsetMm', 'weedWidthMm']) assert.ok(main.includes(key + ': ' + key));
 });
 
 test('gradient stops move inwards by exactly the bleed', () => {

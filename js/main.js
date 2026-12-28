@@ -733,7 +733,10 @@
 
     const weedBorderBox = $('pathBleedWeedBorder');
     if(weedBorderBox && $('pathBleedWeedOffset')) {
-      const syncWeedOffset = () => {$('pathBleedWeedOffset').disabled = !weedBorderBox.checked;};
+      const syncWeedOffset = () => {
+        $('pathBleedWeedOffset').disabled = !weedBorderBox.checked;
+        $('pathBleedWeedWidth').disabled = !weedBorderBox.checked;
+      };
       weedBorderBox.addEventListener('change', syncWeedOffset);
       syncWeedOffset();
     }
@@ -748,6 +751,7 @@
         const autoCloseOpenPaths = !!(($('pathBleedAutoCloseOpen') && $('pathBleedAutoCloseOpen').checked));
         const weedBorder = !!(($('pathBleedWeedBorder') && $('pathBleedWeedBorder').checked));
         const weedOffsetMm = num(($('pathBleedWeedOffset') && $('pathBleedWeedOffset').value) || 0);
+        const weedWidthMm = num(($('pathBleedWeedWidth') && $('pathBleedWeedWidth').value) || 0);
         const status = $('pathBleedStatus');
         const showStatus = (text, tone) => {
           if(!status) return;
@@ -757,6 +761,7 @@
         const payload = JSON.stringify({
           weedBorder: weedBorder,
           weedOffsetMm: weedOffsetMm,
+          weedWidthMm: weedWidthMm,
           offsetMm: amt,
           createCutline: cut,
           outlineText: outlineText,
@@ -4897,6 +4902,68 @@
       });
     }
 
+    // Live line measure: while it's on, each line drawn in Illustrator is turned
+    // into a measure. The host says when another tool was used.
+    const liveButton = $('btnLiveMeasure');
+    const liveStatus = $('liveMeasureStatus');
+    let liveTimer = null;
+    let liveCount = 0;
+    function showLiveStatus(text, tone) {
+      liveStatus.textContent = text;
+      liveStatus.setAttribute('data-tone', tone || '');
+    }
+    function endLiveMeasure(text, tone) {
+      if(liveTimer) clearInterval(liveTimer);
+      liveTimer = null;
+      liveButton.setAttribute('aria-pressed', 'false');
+      showLiveStatus(text, tone);
+    }
+    function liveSummary() {
+      return liveCount + (liveCount === 1 ? ' measure' : ' measures') + ' drawn.';
+    }
+    function liveTick() {
+      if($('tab-dimensions').classList.contains('hidden')) {
+        endLiveMeasure('');
+        callJSX('atlas_dimensions_liveStop()');
+        return;
+      }
+      if(isHostBusy()) return;
+      const json = JSON.stringify(buildDimensionPayload()).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      callJSX('atlas_dimensions_liveTick("' + json + '")', (res) => {
+        if(!liveTimer) return;
+        const text = String(res || '');
+        if(text === 'WAIT') return;
+        if(text === 'MEASURED') {
+          liveCount++;
+          showLiveStatus('On. ' + liveSummary(), 'good');
+        } else if(text === 'OFF') endLiveMeasure('Off, because something other than a line was used. ' + liveSummary());
+        else {
+          logDim('Live measure: ' + text);
+          endLiveMeasure(text.replace(/^Error:\s*/i, '') || 'Illustrator did not answer.', 'bad');
+        }
+      });
+    }
+    if(liveButton) liveButton.onclick = () => {
+      if(liveTimer) {
+        endLiveMeasure('Off. ' + liveSummary());
+        callJSX('atlas_dimensions_liveStop()');
+        return;
+      }
+      liveCount = 0;
+      liveButton.disabled = true;
+      callJSX('atlas_dimensions_liveStart()', (res) => {
+        liveButton.disabled = false;
+        const text = String(res || '');
+        if(!/^ON/.test(text)) {
+          showLiveStatus(text.replace(/^Error:\s*/i, '') || 'Illustrator did not answer.', 'bad');
+          return;
+        }
+        liveButton.setAttribute('aria-pressed', 'true');
+        showLiveStatus(text === 'ON' ? 'On. Draw a line on the artboard.' : 'On. Pick the Line tool (\\ key), then draw a line.', 'good');
+        liveTimer = setInterval(liveTick, 300);
+      });
+    };
+
     function scheduleRefreshDimensionSelectionHint() {
       if(refreshDimensionSelectionHintTimer) clearTimeout(refreshDimensionSelectionHintTimer);
       refreshDimensionSelectionHintTimer = setTimeout(function() {
@@ -5136,8 +5203,20 @@
         if(!items.length) loadArtboardDebug('empty-list');
       });
     }
+    // The icons are the radios; the hidden field holds the choice, so it saves
+    // and restores like every other setting.
+    const modeChoices = $all('input[name="transformModeChoice"]');
+    modeChoices.forEach((choice) => choice.addEventListener('change', () => {
+      modeField.value = choice.value;
+      modeField.dispatchEvent(new Event('change', {bubbles: true}));
+    }));
     function updateTransformModeUi() {
+      if(modeField && !modeChoices.some(choice => choice.value === modeField.value)) modeField.value = 'selection';
       const modeVal = String((modeField && modeField.value) || 'selection');
+      modeChoices.forEach((choice) => {
+        choice.checked = choice.value === modeVal;
+        choice.parentElement.classList.toggle('active', choice.checked);
+      });
       if(artboardsWrap) artboardsWrap.classList.toggle('hidden', modeVal !== 'artboards');
       if(modeVal === 'artboards') refreshTransformArtboards();
     }

@@ -2287,6 +2287,9 @@ function signarama_helper_applyPathBleed(jsonStr) {
   var weedBorder = flag('weedBorder', false);
   var weedMm = Number(args.weedOffsetMm);
   if(!isFinite(weedMm) || weedMm < 0) weedMm = 3;
+  // The strip between the two cut boxes is what stays on the backing after weeding.
+  var weedWidthMm = Number(args.weedWidthMm);
+  if(!isFinite(weedWidthMm) || weedWidthMm < 0) weedWidthMm = 3;
   var offsetMm = Number(args.offsetMm || 0);
   if(!(offsetMm >= 0)) return 'Error: The bleed amount must be 0 mm or more.';
   if(!offsetMm && !createCutline && !weedBorder) return 'Error: Enter a bleed amount above 0 mm.';
@@ -2297,6 +2300,7 @@ function signarama_helper_applyPathBleed(jsonStr) {
 
   var offsetPt = _srh_mm2ptDoc(offsetMm);
   var weedPt = _srh_mm2ptDoc(weedMm);
+  var weedWidthPt = _srh_mm2ptDoc(weedWidthMm);
   var counts = {items: 0, noOutline: 0, text: 0, clip: 0};
   var units = [];
   var sources = [];
@@ -2520,9 +2524,13 @@ function signarama_helper_applyPathBleed(jsonStr) {
       cutCount = allCuts.length;
       for(i = 0; i < allCuts.length; i++) bounds = _srh_bleedUnion(bounds, allCuts[i].geometricBounds);
       if(weedBorder && bounds) {
-        var border = cutGroup.pathItems.rectangle(bounds[1] + weedPt, bounds[0] - weedPt, (bounds[2] - bounds[0]) + weedPt * 2, (bounds[1] - bounds[3]) + weedPt * 2);
-        border.name = 'Weed border';
-        allCuts.push(border);
+        var weedGaps = weedWidthPt > 0 ? [weedPt, weedPt + weedWidthPt] : [weedPt];
+        for(i = 0; i < weedGaps.length; i++) {
+          var gap = weedGaps[i];
+          var border = cutGroup.pathItems.rectangle(bounds[1] + gap, bounds[0] - gap, (bounds[2] - bounds[0]) + gap * 2, (bounds[1] - bounds[3]) + gap * 2);
+          border.name = i ? 'Weed border outside' : 'Weed border inside';
+          allCuts.push(border);
+        }
       }
       for(i = 0; i < allCuts.length; i++) {
         var lines = _srh_bleedSubpaths(allCuts[i]);
@@ -2550,7 +2558,7 @@ function signarama_helper_applyPathBleed(jsonStr) {
 
     var message = (offsetPt > 0 ? 'Added ' + offsetMm + ' mm bleed to ' : 'Prepared ') + counts.items + (counts.items === 1 ? ' item' : ' items');
     if(createCutline) message += ', ' + cutCount + (cutCount === 1 ? ' cutline' : ' cutlines');
-    if(weedBorder) message += ', weed border at ' + weedMm + ' mm';
+    if(weedBorder) message += ', weed border ' + weedMm + ' mm out' + (weedWidthMm > 0 ? ' and ' + weedWidthMm + ' mm wide' : '');
     message += '.';
     if(counts.noOutline) message += ' ' + counts.noOutline + ' without a vector outline (images, symbols, meshes) copied as is, with no bleed or cutline.';
     if(counts.text) message += ' ' + counts.text + ' text left as is, because "Outline text" is off.';
@@ -6612,79 +6620,41 @@ try {this.signarama_helper_nest_placeNativeNestPlacement = signarama_helper_nest
 function signarama_helper_addFilePathTextToArtboards() {
   if(!app.documents.length) return 'No open document.';
   var doc = app.activeDocument;
+  if(!doc.artboards.length) return 'No artboards found.';
+  var filePath = _srh_cutfileGetSourceFilePath(doc);
+  var previousLayer = doc.activeLayer;
+  var layer = null;
+  try {layer = doc.layers.getByName(_SRH_CUTFILE_LABEL_LAYER_NAME);} catch(_eFind) {layer = null;}
+  if(!layer) {
+    layer = doc.layers.add();
+    layer.name = _SRH_CUTFILE_LABEL_LAYER_NAME;
+  }
+  layer.locked = false;
+  layer.visible = true;
 
-  var filePath = 'Unsaved document';
-  try {
-    if(doc.fullName) filePath = doc.fullName.fsName;
-  } catch(_e0) { }
-
-  var abCount = doc.artboards.length;
-  if(!abCount) return 'No artboards found.';
-
+  // An artboard that already has a label keeps it, so pressing twice never makes two.
+  var existing = _srh_filePathLabels(layer);
+  var hasLabel = {};
+  var i;
+  for(i = 0; i < existing.length; i++) {
+    hasLabel[_srh_filePathLabelArtboard(doc, existing[i])] = true;
+    _srh_cutfileResizeFilePathTextToArtboard(doc, existing[i]);
+  }
   var created = 0;
-
-  for(var i = 0; i < abCount; i++) {
-    var rect = doc.artboards[i].artboardRect; // [L,T,R,B]
-    var left = rect[0], top = rect[1], right = rect[2], bottom = rect[3];
-    var aw = right - left;
-    var ah = top - bottom;
-    if(aw <= 0 || ah <= 0) continue;
-
-    var boxW = aw * 0.60;
-    var boxH = _srh_mm2ptDoc(24); // ~24mm tall
-    var offset = _srh_mm2ptDoc(5); // 5mm from top
-
-    var boxLeft = left + (aw - boxW) / 2;
-    var boxTop = top - offset;
-
-    // Create point text (single-line) centered within the box
-    var tf = doc.textFrames.pointText([boxLeft + (boxW / 2), boxTop]);
+  for(i = 0; i < doc.artboards.length; i++) {
+    if(hasLabel[i]) continue;
+    var tf = layer.textFrames.add();
+    tf.name = _SRH_CUTFILE_FILE_PATH_TEXT_NAME;
+    tf.note = _SRH_CUTFILE_FILE_PATH_TEXT_NAME;
     tf.contents = filePath;
-
-    try {tf.textRange.paragraphAttributes.justification = Justification.CENTER;} catch(_e1) { }
-
-    // Font size heuristic based on artboard width; clamp to sane range
-    var sizePt = _srh_clamp(aw * 0.03, 8, 400);
-    try {tf.textRange.characterAttributes.size = sizePt;} catch(_e2) { }
-
-    // Scale font size so the text fills the target width (single-line)
-    try {
-      var pass = 0;
-      while(pass < 2) {
-        var tb = tf.visibleBounds; // [L, T, R, B]
-        if(tb && tb.length === 4) {
-          var textW = tb[2] - tb[0];
-          var textH = tb[1] - tb[3];
-          if(textW > 0) {
-            var scale = boxW / textW;
-            var newSize = _srh_clamp(tf.textRange.characterAttributes.size * scale, 6, 96);
-            tf.textRange.characterAttributes.size = newSize;
-          }
-          // Ensure height fits the box to avoid clipping
-          if(textH > boxH && textH > 0) {
-            var hScale = boxH / textH;
-            var hSize = _srh_clamp(tf.textRange.characterAttributes.size * hScale, 6, 96);
-            tf.textRange.characterAttributes.size = hSize;
-          }
-        }
-        pass++;
-      }
-    } catch(_e3) { }
-
-    // Anchor to artboard: top of text bounds should be 10mm below artboard top
-    try {
-      var desiredTop = top - _srh_mm2ptDoc(10);
-      var bb = tf.visibleBounds;
-      if(bb && bb.length === 4) {
-        var dy = desiredTop - bb[1];
-        if(dy !== 0) tf.translate(0, dy);
-      }
-    } catch(_e4) { }
-
+    try {tf.textRange.characterAttributes.fillColor = _srh_cutfileBlack();} catch(_eFill) { }
+    try {tf.textRange.characterAttributes.strokeWeight = 0;} catch(_eStroke) { }
+    _srh_filePathLabelPlace(tf, doc.artboards[i].artboardRect);
     created++;
   }
-
-  return created ? ('Added file path labels to ' + created + ' artboard(s).') : 'No labels created.';
+  try {doc.activeLayer = previousLayer;} catch(_eLayer) { }
+  if(!created) return 'Every artboard already has a file path label. They are up to date.';
+  return 'Added file path labels to ' + created + ' artboard(s).';
 }
 
 function signarama_helper_outlineAllText() {
@@ -6803,29 +6773,77 @@ function _srh_cutfileBlack() {
   return black;
 }
 
-function _srh_cutfileAddFittedPointText(doc, contents, x, y, targetWidth, sizePt, justification, allowGrow) {
+// Makes a line of text exactly targetWidth wide. Its width goes up in step with
+// its size, so one measure is nearly enough; the second corrects the rounding.
+// Illustrator refuses sizes over 1296 pt and under 0.1 pt, so what is left after
+// that is done by scaling the text itself.
+function _srh_fitTextWidth(tf, targetWidth) {
+  if(!(targetWidth > 0)) return;
+  for(var pass = 0; pass < 3; pass++) {
+    var b = tf.visibleBounds;
+    var width = b[2] - b[0];
+    if(!(width > 0)) return;
+    var factor = targetWidth / width;
+    if(Math.abs(factor - 1) < 0.005) return;
+    var attributes = tf.textRange.characterAttributes;
+    var size = Number(attributes.size) || 12;
+    var next = _srh_clamp(size * factor, 0.1, 1296);
+    if(Math.abs(next / size - 1) < 0.001) break;
+    attributes.size = next;
+  }
+  b = tf.visibleBounds;
+  width = b[2] - b[0];
+  if(!(width > 0) || Math.abs(targetWidth / width - 1) < 0.01) return;
+  var percent = targetWidth / width * 100;
+  tf.resize(percent, percent, true, true, true, true, percent, Transformation.CENTER);
+}
+
+// A file path label: 80% of the artboard's width, centred near its top edge.
+var _SRH_FILE_PATH_LABEL_WIDTH = 0.80;
+function _srh_filePathLabelPlace(tf, rect) {
+  var width = rect[2] - rect[0];
+  var height = rect[1] - rect[3];
+  _srh_fitTextWidth(tf, width * _SRH_FILE_PATH_LABEL_WIDTH);
+  var b = tf.visibleBounds;
+  var top = rect[1] - Math.min(width, height) * 0.03;
+  tf.translate((rect[0] + rect[2]) / 2 - (b[0] + b[2]) / 2, top - b[1]);
+}
+
+function _srh_filePathLabels(layer) {
+  var labels = [];
+  for(var i = 0; i < layer.textFrames.length; i++) {
+    var tf = layer.textFrames[i];
+    if(tf.name === _SRH_CUTFILE_FILE_PATH_TEXT_NAME || tf.note === _SRH_CUTFILE_FILE_PATH_TEXT_NAME) labels.push(tf);
+  }
+  return labels;
+}
+
+// Index of the artboard a label belongs to: the one its middle is on, or else
+// the nearest, for a label whose artboard has since been moved or made smaller.
+function _srh_filePathLabelArtboard(doc, tf) {
+  var b = tf.visibleBounds;
+  var x = (b[0] + b[2]) / 2;
+  var y = (b[1] + b[3]) / 2;
+  var best = 0;
+  var bestDistance = Infinity;
+  for(var i = 0; i < doc.artboards.length; i++) {
+    var r = doc.artboards[i].artboardRect;
+    var dx = Math.max(r[0] - x, 0, x - r[2]);
+    var dy = Math.max(r[3] - y, 0, y - r[1]);
+    var distance = dx * dx + dy * dy;
+    if(distance < bestDistance) {best = i; bestDistance = distance;}
+  }
+  return best;
+}
+
+function _srh_cutfileAddFittedPointText(doc, contents, x, y, targetWidth, sizePt, justification) {
   var tf = doc.textFrames.pointText([x, y]);
   tf.contents = String(contents || '');
   try {tf.textRange.characterAttributes.fillColor = _srh_cutfileBlack();} catch(_eCfTxtFill0) { }
   try {tf.textRange.characterAttributes.strokeWeight = 0;} catch(_eCfTxtStroke0) { }
   try {tf.textRange.characterAttributes.size = sizePt;} catch(_eCfTxtSize0) { }
   try {tf.textRange.paragraphAttributes.justification = justification;} catch(_eCfTxtJust0) { }
-  try {
-    for(var pass = 0; pass < 4; pass++) {
-      var b = tf.visibleBounds;
-      if(!b || b.length !== 4) break;
-      var w = b[2] - b[0];
-      if(!(w > 0) || !(targetWidth > 0)) break;
-      var factor = targetWidth / w;
-      if(allowGrow === false && factor > 1) break;
-      var curSize = Number(tf.textRange.characterAttributes.size || sizePt);
-      var nextSize = curSize * factor;
-      if(nextSize < 4) nextSize = 4;
-      if(nextSize > 20000) nextSize = 20000;
-      tf.textRange.characterAttributes.size = nextSize;
-      if(Math.abs(factor - 1) < 0.03) break;
-    }
-  } catch(_eCfTxtFit0) { }
+  try {_srh_fitTextWidth(tf, targetWidth);} catch(_eCfTxtFit0) { }
   try {
     var nb = tf.visibleBounds;
     if(nb && nb.length === 4) {
@@ -6934,7 +6952,7 @@ function _srh_cutfileCreateFromSelection(kind, initialSizeMm, scalePercent) {
   var labelGap = totalH * 0.03;
   var fileSize = _srh_ptDoc(11);
   var materialSize = _srh_ptDoc(14);
-  var fileTf = _srh_cutfileAddFittedPointText(targetDoc, filePath, canvasCenterX, artTop - topMargin, Math.max(1, totalW * 0.80), fileSize, Justification.CENTER, true);
+  var fileTf = _srh_cutfileAddFittedPointText(targetDoc, filePath, canvasCenterX, artTop - topMargin, Math.max(1, totalW * 0.80), fileSize, Justification.CENTER);
   try {fileTf.name = _SRH_CUTFILE_FILE_PATH_TEXT_NAME;} catch(_eCfFileName0) { }
   try {fileTf.note = _SRH_CUTFILE_FILE_PATH_TEXT_NAME;} catch(_eCfFileNote0) { }
   var materialY = totalH - topMargin - labelGap;
@@ -6942,7 +6960,7 @@ function _srh_cutfileCreateFromSelection(kind, initialSizeMm, scalePercent) {
     var fileBounds = fileTf.visibleBounds;
     if(fileBounds && fileBounds.length === 4) materialY = fileBounds[3] - labelGap;
   } catch(_eCfMatY0) { }
-  _srh_cutfileAddFittedPointText(targetDoc, 'Material: ', canvasCenterX, materialY, Math.max(1, totalW * 0.10), materialSize, Justification.CENTER, true);
+  _srh_cutfileAddFittedPointText(targetDoc, 'Material: ', canvasCenterX, materialY, Math.max(1, totalW * 0.10), materialSize, Justification.CENTER);
 
   try {targetDoc.selection = null; grp.selected = true;} catch(_eCfSel1) { }
   try {targetDoc.artboards.setActiveArtboardIndex(0);} catch(_eCfViewAb0) { }
@@ -6953,40 +6971,17 @@ function _srh_cutfileCreateFromSelection(kind, initialSizeMm, scalePercent) {
 function _srh_cutfileResizeFilePathTextToArtboard(doc, tf) {
   if(!doc || !tf) return false;
   var filePath = _srh_cutfileGetSourceFilePath(doc);
-  var currentContents = '';
-  try {currentContents = String(tf.contents || '');} catch(_eCfTickReadContent0) {currentContents = '';}
+  var rect = doc.artboards[_srh_filePathLabelArtboard(doc, tf)].artboardRect;
+  var b = tf.visibleBounds;
+  var width = rect[2] - rect[0];
+  var isFitted = Math.abs((b[2] - b[0]) / (width * _SRH_FILE_PATH_LABEL_WIDTH) - 1) < 0.02 &&
+    Math.abs((b[0] + b[2]) - (rect[0] + rect[2])) / 2 < width * 0.01 && b[1] <= rect[1] && b[3] >= rect[3];
+  var currentContents = String(tf.contents || '');
   // Assigning an unchanged value still marks an Illustrator document as modified.
-  // Do not touch any text or geometry unless the displayed path really changed.
-  if(currentContents === filePath) return false;
-  var ab = null;
-  try {ab = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;} catch(_eCfTickAb0) {ab = null;}
-  if(!ab || ab.length !== 4) return false;
-  var totalW = ab[2] - ab[0];
-  var totalH = ab[1] - ab[3];
-  if(!(totalW > 0) || !(totalH > 0)) return false;
-  var sf = _srh_getScaleFactor();
-  if(!(sf > 0)) sf = 1;
-  try {tf.contents = filePath;} catch(_eCfTickContent0) { }
-  try {tf.textRange.characterAttributes.size = _srh_ptDoc(11);} catch(_eCfTickSize0) { }
-  try {
-    for(var pass = 0; pass < 4; pass++) {
-      var b = tf.visibleBounds;
-      if(!b || b.length !== 4) break;
-      var w = b[2] - b[0];
-      if(!(w > 0)) break;
-      var factor = (totalW * 0.80) / w;
-      var curSize = Number(tf.textRange.characterAttributes.size || _srh_ptDoc(11));
-      var nextSize = curSize * factor;
-      if(nextSize < 4) nextSize = 4;
-      if(nextSize > 20000) nextSize = 20000;
-      tf.textRange.characterAttributes.size = nextSize;
-      if(Math.abs(factor - 1) < 0.03) break;
-    }
-  } catch(_eCfTickFit0) { }
-  try {
-    var nb = tf.visibleBounds;
-    if(nb && nb.length === 4) tf.translate(((ab[0] + ab[2]) / 2) - ((nb[0] + nb[2]) / 2), (ab[1] - (totalH * 0.03)) - nb[1]);
-  } catch(_eCfTickMove0) { }
+  // Do not touch a label whose path is right and that still fits its artboard.
+  if(currentContents === filePath && isFitted) return false;
+  if(currentContents !== filePath) tf.contents = filePath;
+  _srh_filePathLabelPlace(tf, rect);
   return true;
 }
 
@@ -6995,21 +6990,13 @@ function signarama_helper_cutfile_refreshFilePathLabels() {
   var doc = app.activeDocument;
   var layer = null;
   try {layer = doc.layers.getByName(_SRH_CUTFILE_LABEL_LAYER_NAME);} catch(_eCfTickLayer0) {layer = null;}
-  if(!layer) return 'No cutfile file path labels found.';
+  if(!layer) return 'No file path labels found. Add them first.';
+  var labels = _srh_filePathLabels(layer);
   var updated = 0;
-  try {
-    for(var i = 0; i < layer.textFrames.length; i++) {
-      var tf = layer.textFrames[i];
-      var nm = '';
-      var note = '';
-      try {nm = String(tf.name || '');} catch(_eCfTickNm0) {nm = '';}
-      try {note = String(tf.note || '');} catch(_eCfTickNote0) {note = '';}
-      if(nm === _SRH_CUTFILE_FILE_PATH_TEXT_NAME || note === _SRH_CUTFILE_FILE_PATH_TEXT_NAME) {
-        if(_srh_cutfileResizeFilePathTextToArtboard(doc, tf)) updated++;
-      }
-    }
-  } catch(_eCfTickLoop0) { }
-  return updated ? ('Updated ' + updated + ' cutfile file path label(s).') : 'No cutfile file path labels updated.';
+  for(var i = 0; i < labels.length; i++) {
+    if(_srh_cutfileResizeFilePathTextToArtboard(doc, labels[i])) updated++;
+  }
+  return updated ? ('Updated ' + updated + ' file path label(s).') : 'File path labels are already up to date.';
 }
 
 function signarama_helper_makeRouterCutfile() {
@@ -7046,6 +7033,15 @@ function _dim_normalizeRotationDegrees(value) {
   if(!isFinite(angle)) angle = 0;
   while(angle > 180) angle -= 360;
   while(angle <= -180) angle += 360;
+  return angle;
+}
+// Turns a label that would read upside down the right way up. Upright lines all
+// read from the bottom up, with a degree to spare for ones that aren't quite
+// upright, so two sides of one box never face opposite ways.
+function _dim_readableAngle(degrees) {
+  var angle = _dim_normalizeRotationDegrees(degrees);
+  if(angle > 91) return angle - 180;
+  if(angle <= -89) return angle + 180;
   return angle;
 }
 function _dim_errorDetails(error, stage, context) {
@@ -8322,6 +8318,8 @@ function _dim_runLine(opts) {
 
       var nx = -dy / len;
       var ny = dx / len;
+      // Lines drawn by hand go any way round; their label always sits above (or left).
+      if(opts.labelAbove && (ny < -0.02 || (ny <= 0.02 && nx > 0))) {nx = -nx; ny = -ny;}
       var lineOff = lineOffsetPt * scaleAppearance;
       var textOff = textOffsetPt * scaleAppearance;
       var off = replaceOriginal ? 0 : lineOff;
@@ -8347,7 +8345,7 @@ function _dim_runLine(opts) {
 
       var midX = (sx + ex) * 0.5;
       var midY = (sy + ey) * 0.5;
-      var angle = Math.atan2(dy, dx) * 180 / Math.PI;
+      var angle = _dim_readableAngle(Math.atan2(dy, dx) * 180 / Math.PI);
       var label = _dim_fmtMmScaled(len, opts.decimals | 0, scaleFactor);
 
       // LINE_GAP anchors the nearest edge, not the text centre, at the requested
@@ -8606,6 +8604,74 @@ this.atlas_dimensions_runLineReplace = function(json) {
     opts.offsetMm = 0;
     return _dim_runLine(opts);
   } catch(e) {
+    return 'Error: ' + e.message;
+  }
+};
+
+/* ---------------- Live line measure ----------------
+ * The panel turns this on, then asks every 0.3 s whether a line has been drawn.
+ * Illustrator can't tell a script which tool is selected: getSelectedToolName()
+ * fails, and crashed Illustrator 29.1, so never call it. Another tool is noticed
+ * by what it does instead: it selects something, or draws something that isn't a
+ * line. A new line raises the path count, so a line that was already there, or
+ * one that Undo brings back, is never turned into a measure.
+ */
+var _dim_live = null;
+
+this.atlas_dimensions_liveStart = function() {
+  try {
+    if(!app.documents.length) return 'No open document.';
+    var doc = app.activeDocument;
+    if(!doc.activeLayer.visible || doc.activeLayer.locked) doc.activeLayer = _dim_ensureLayer('Dimensions');
+    doc.selection = null;
+    _dim_live = {doc: doc, count: doc.pathItems.length};
+    var picked = false;
+    try {app.selectTool('Adobe Line Tool'); picked = true;} catch(_eTool) { }
+    return picked ? 'ON' : 'ON_PICK_TOOL';
+  } catch(e) {
+    _dim_live = null;
+    return 'Error: ' + e.message;
+  }
+};
+
+this.atlas_dimensions_liveStop = function() {
+  _dim_live = null;
+  return 'OFF';
+};
+
+// Returns WAIT, MEASURED, OFF (another tool or document was used) or Error: ...
+this.atlas_dimensions_liveTick = function(json) {
+  try {
+    if(!_dim_live || !app.documents.length) return 'OFF';
+    var doc = app.activeDocument;
+    if(doc !== _dim_live.doc) {_dim_live = null; return 'OFF';}
+    var selection = doc.selection;
+    var count = doc.pathItems.length;
+    if(!selection || (selection instanceof Array && !selection.length)) {
+      _dim_live.count = count;
+      _dim_live.undone = false;
+      return 'WAIT';
+    }
+    var added = count - _dim_live.count;
+    if(added < 0) {_dim_live.count = count; _dim_live.undone = true; return 'WAIT';}
+    if(!added && _dim_live.undone) return 'WAIT';
+    var line = (added > 0 && selection instanceof Array && selection.length === 1) ? selection[0] : null;
+    if(!line || line.typename !== 'PathItem' || line.closed || line.pathPoints.length !== 2) {
+      _dim_live = null;
+      return 'OFF';
+    }
+    var opts = JSON.parse(json);
+    opts.replaceOriginal = true;
+    opts.labelAbove = true;
+    var previousLayer = doc.activeLayer;
+    var result = _dim_runLine(opts);
+    try {doc.activeLayer = previousLayer;} catch(_eLayer) { }
+    _dim_live.count = doc.pathItems.length;
+    _dim_live.undone = false;
+    if(/^Error:/.test(result)) {_dim_live = null; return result;}
+    return 'MEASURED';
+  } catch(e) {
+    _dim_live = null;
     return 'Error: ' + e.message;
   }
 };
