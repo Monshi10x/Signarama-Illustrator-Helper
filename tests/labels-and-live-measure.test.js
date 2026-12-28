@@ -156,3 +156,50 @@ test('the call that crashes Illustrator is never made', () => {
 test('the weed border is two cut boxes, one gap and one width out', () => {
   assert.match(host, /weedWidthPt > 0 \? \[weedPt, weedPt \+ weedWidthPt\] : \[weedPt\]/);
 });
+
+test('when the mouse cannot be seen, a line is measured only once it stops moving', () => {
+  const it = live();
+  const look = (x) => {
+    it.doc.selection = [Object.assign(it.line(), {pathPoints: {length: 2, 0: {anchor: [0, 0]}, 1: {anchor: [x, 0]}}})];
+    return it.context.atlas_dimensions_liveTick('{}', true);
+  };
+  it.doc.pathItems.length++;
+  assert.deepEqual([look(10), look(20), look(20), look(30), look(30)], ['WAIT', 'WAIT', 'WAIT', 'WAIT', 'WAIT']);
+  assert.equal(look(30), 'MEASURED');
+});
+
+function fakeMouse() {
+  const MouseWatch = require('../js/mouse-watch.js');
+  const {EventEmitter} = require('node:events');
+  const child = Object.assign(new EventEmitter(), {stdout: new EventEmitter(), killed: false, kill() {if(this.killed) return; this.killed = true; this.emit('exit');}});
+  const seen = [];
+  const watch = MouseWatch.start({
+    spawn: (file, args, options) => {seen.push(options.windowsHide); return child;}, parentId: 7,
+    onReady: works => seen.push('ready ' + works), onLost: () => seen.push('lost'), onChange: isDown => seen.push(isDown)
+  });
+  return {watch, child, seen, script: MouseWatch.buildScript(7)};
+}
+
+test('the mouse watcher runs hidden, reports each press and release, and stops for good', () => {
+  const {watch, child, seen, script} = fakeMouse();
+  child.stdout.emit('data', '0\r\n1');
+  child.stdout.emit('data', '\r\n0\r\n');
+  assert.deepEqual(seen, [true, 'ready true', false, true, false]);
+  watch.stop();
+  assert.ok(child.killed);
+  child.stdout.emit('data', '1\r\n');
+  assert.equal(seen.length, 5);
+  assert.match(script, /\$parent=Get-Process -Id 7/);
+  assert.match(script, /while\(-not \$parent\.HasExited\)/);
+});
+
+test('the panel is told when the mouse watcher fails to start or dies', () => {
+  const failed = fakeMouse();
+  failed.child.emit('error', new Error('blocked'));
+  failed.child.emit('exit');
+  assert.deepEqual(failed.seen, [true, 'ready false']);
+  const died = fakeMouse();
+  died.child.stdout.emit('data', '0\n');
+  died.child.emit('exit');
+  assert.deepEqual(died.seen, [true, 'ready true', false, 'lost']);
+});

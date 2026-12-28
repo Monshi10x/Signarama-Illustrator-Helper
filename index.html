@@ -400,6 +400,12 @@
               <path d="M9 22l1.6-3.3-3.3-.7" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </button>
+          <button id="btnLiveMeasure" class="dim-btn live-toggle" type="button" aria-pressed="false" aria-label="Draw measures live" title="Draw measures live: every line you draw becomes a measure. Press again to stop.">
+            <svg viewBox="0 0 60 60" aria-hidden="true">
+              <path d="M8 38v16M52 38v16M8 46h44M8 46l7-4.5v9zM52 46l-7-4.5v9z" fill="white" stroke="white" stroke-width="2.6" stroke-linejoin="round"/>
+              <path d="M22 32l3-10L41 6l7 7-16 16zM36 11l7 7" fill="none" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
           <button id="btnAngleInner" class="dim-btn" type="button" title="Measure Inner Angles">
             <svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">
               <path d="M1.45,30.45h44" fill="none" stroke="white" stroke-width="2.9" stroke-linecap="round"/>
@@ -453,11 +459,6 @@
             </svg>
           </button>
         </div>
-        <button id="btnLiveMeasure" class="btn live-toggle" type="button" aria-pressed="false">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L19 5M2.5 16.5l5 5M16.5 2.5l5 5"/></svg>
-          <span class="btnText">Draw measures live</span>
-          <span class="info" data-tip="Picks the Line tool. Every line you draw becomes a measure straight away, until you use another tool or press this again.">i</span>
-        </button>
         <div id="liveMeasureStatus" class="status-line" role="status" aria-live="polite"></div>
         <div id="dimSelectionHint" class="small dim-selection-hint hidden">Nothing Selected. Measure Artboards</div>
       </div>
@@ -1351,6 +1352,7 @@
   <script src="js/update/ui.js"></script>
   <script src="js/publish/ui.js"></script>
   <script src="js/dimensions-logic.js"></script>
+  <script src="js/mouse-watch.js"></script>
   <script src="js/preflight-logic.js"></script>
   <script src="js/main.js"></script>
 </body>

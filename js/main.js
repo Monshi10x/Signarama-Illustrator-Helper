@@ -4908,6 +4908,9 @@
     const liveStatus = $('liveMeasureStatus');
     let liveTimer = null;
     let liveCount = 0;
+    let liveMouse = null;
+    let isMouseSeen = false;
+    let isMouseDown = false;
     function showLiveStatus(text, tone) {
       liveStatus.textContent = text;
       liveStatus.setAttribute('data-tone', tone || '');
@@ -4915,6 +4918,8 @@
     function endLiveMeasure(text, tone) {
       if(liveTimer) clearInterval(liveTimer);
       liveTimer = null;
+      if(liveMouse) liveMouse.stop();
+      liveMouse = null;
       liveButton.setAttribute('aria-pressed', 'false');
       showLiveStatus(text, tone);
     }
@@ -4927,9 +4932,9 @@
         callJSX('atlas_dimensions_liveStop()');
         return;
       }
-      if(isHostBusy()) return;
+      if(isMouseDown || isHostBusy()) return;
       const json = JSON.stringify(buildDimensionPayload()).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      callJSX('atlas_dimensions_liveTick("' + json + '")', (res) => {
+      callJSX('atlas_dimensions_liveTick("' + json + '",' + !isMouseSeen + ')', (res) => {
         if(!liveTimer) return;
         const text = String(res || '');
         if(text === 'WAIT') return;
@@ -4943,6 +4948,28 @@
         }
       });
     }
+    // Watches the mouse button, so a measure appears as the line is let go. Where
+    // that can't run, the host waits for the line to stop moving instead.
+    function watchMouse(done) {
+      isMouseSeen = false;
+      isMouseDown = false;
+      let spawn = null;
+      try {if(process.platform === 'win32') spawn = require('child_process').spawn;} catch(_eNode) { }
+      if(!spawn) {done(); return;}
+      liveMouse = MouseWatch.start({
+        spawn: spawn,
+        parentId: process.pid,
+        onReady: (works) => {isMouseSeen = works; done();},
+        onLost: () => {isMouseSeen = false; isMouseDown = false;},
+        onChange: (isDown) => {
+          const isReleased = isMouseDown && !isDown;
+          isMouseDown = isDown;
+          // A moment for Illustrator to finish the line it was drawing.
+          if(isReleased && liveTimer) setTimeout(() => {if(liveTimer) liveTick();}, 30);
+        }
+      });
+    }
+    window.addEventListener('unload', () => {if(liveMouse) liveMouse.stop();});
     if(liveButton) liveButton.onclick = () => {
       if(liveTimer) {
         endLiveMeasure('Off. ' + liveSummary());
@@ -4951,17 +4978,17 @@
       }
       liveCount = 0;
       liveButton.disabled = true;
-      callJSX('atlas_dimensions_liveStart()', (res) => {
+      watchMouse(() => callJSX('atlas_dimensions_liveStart()', (res) => {
         liveButton.disabled = false;
         const text = String(res || '');
         if(!/^ON/.test(text)) {
-          showLiveStatus(text.replace(/^Error:\s*/i, '') || 'Illustrator did not answer.', 'bad');
+          endLiveMeasure(text.replace(/^Error:\s*/i, '') || 'Illustrator did not answer.', 'bad');
           return;
         }
         liveButton.setAttribute('aria-pressed', 'true');
         showLiveStatus(text === 'ON' ? 'On. Draw a line on the artboard.' : 'On. Pick the Line tool (\\ key), then draw a line.', 'good');
         liveTimer = setInterval(liveTick, 300);
-      });
+      }));
     };
 
     function scheduleRefreshDimensionSelectionHint() {

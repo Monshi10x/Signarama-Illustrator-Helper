@@ -8609,7 +8609,10 @@ this.atlas_dimensions_runLineReplace = function(json) {
 };
 
 /* ---------------- Live line measure ----------------
- * The panel turns this on, then asks every 0.3 s whether a line has been drawn.
+ * The panel turns this on, then asks whether a line has been drawn: at once when
+ * the mouse is released, and every 0.3 s while it's up. Never while it's down:
+ * the line is already there and selected during the drag, and changing anything
+ * then leaves a stray line behind. (Even reading uuid counts as a change.)
  * Illustrator can't tell a script which tool is selected: getSelectedToolName()
  * fails, and crashed Illustrator 29.1, so never call it. Another tool is noticed
  * by what it does instead: it selects something, or draws something that isn't a
@@ -8640,7 +8643,9 @@ this.atlas_dimensions_liveStop = function() {
 };
 
 // Returns WAIT, MEASURED, OFF (another tool or document was used) or Error: ...
-this.atlas_dimensions_liveTick = function(json) {
+// settle: the panel can't see the mouse, so a line counts as finished once its
+// ends have stayed put for two more looks.
+this.atlas_dimensions_liveTick = function(json, settle) {
   try {
     if(!_dim_live || !app.documents.length) return 'OFF';
     var doc = app.activeDocument;
@@ -8659,6 +8664,13 @@ this.atlas_dimensions_liveTick = function(json) {
     if(!line || line.typename !== 'PathItem' || line.closed || line.pathPoints.length !== 2) {
       _dim_live = null;
       return 'OFF';
+    }
+    if(settle) {
+      var ends = String(line.pathPoints[0].anchor) + '|' + String(line.pathPoints[1].anchor);
+      _dim_live.looks = (ends === _dim_live.ends) ? _dim_live.looks + 1 : 0;
+      _dim_live.ends = ends;
+      if(_dim_live.looks < 2) return 'WAIT';
+      _dim_live.ends = '';
     }
     var opts = JSON.parse(json);
     opts.replaceOriginal = true;
