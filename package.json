@@ -4,6 +4,7 @@
   "private": true,
   "description": "Signarama Helper CEP extension for Adobe Illustrator",
   "scripts": {
+    "dev": "node scripts/dev.js",
     "test": "node --test tests/*.test.js",
     "lint": "node scripts/validate-release.js",
     "build": "node scripts/build.js",

@@ -192,6 +192,7 @@
   // Last completed colour scan: {colors, debug, fingerprint, scannedAt}.
   let coloursLastScan = null;
   let coloursScanInProgress = false;
+  let isNestRunning = () => false;
   let copiedColourValues = null;
   let isLargeArtboard = false;
   let refreshLightboxArtboardScaleNotice = null;
@@ -2447,6 +2448,7 @@
       latestProgress: 0,
       lastHeartbeatLogMs: 0
     };
+    isNestRunning = () => nestState.working || !!nestState.heartbeatTimer;
 
     let lastSavedProgressPct = -1;
 
@@ -5518,6 +5520,8 @@
   function isHostBusy() {
     return jsxRequestInFlight || jsxRequestQueue.length > 0;
   }
+  // For js/dev-reload.js: is there anything a reload would lose?
+  window.SRHPanel = {isBusy: () => isHostBusy() || isNestRunning() || coloursHasPendingChanges || coloursScanInProgress};
 
   function drainJSXQueue() {
     if(jsxRequestInFlight || !jsxRequestQueue.length) return;
