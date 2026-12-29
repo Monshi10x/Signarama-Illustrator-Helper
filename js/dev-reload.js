@@ -19,11 +19,10 @@
   }
 
   function start() {
-    let fs, file, folder;
+    let fs, file;
     try {
       fs = require('fs');
-      folder = require('path').resolve(new CSInterface().getSystemPath(SystemPath.EXTENSION));
-      file = require('path').join(folder, '.dev-sync.json');
+      file = require('path').join(new CSInterface().getSystemPath(SystemPath.EXTENSION), '.dev-sync.json');
       if(!fs.existsSync(file)) return;
     } catch(_error) {return;}
 
@@ -48,9 +47,7 @@
       quiet = (requests || isBusy()) ? 0 : quiet + 1;
       if(quiet < QUIET_LOOKS) return;
       clearInterval(timer);
-      // Node keeps loaded modules through a reload, so forget the panel's own.
-      Object.keys(require.cache || {}).forEach((key) => {if(key.indexOf(folder) === 0) delete require.cache[key];});
-      root.location.reload();
+      root.SRHReload();
     }, LOOK_MS);
   }
   start();

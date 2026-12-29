@@ -133,9 +133,8 @@
           visible('updateProgress', false);
           return showPending();
         }
-        // Forget the old modules, then load the new panel in place.
-        Object.keys(require.cache || {}).forEach(function(key) {if(key.indexOf(extensionPath) === 0) delete require.cache[key];});
-        root.location.reload();
+        // Loads the new panel in place, and forgets the old modules.
+        root.SRHReload();
       } catch(error) {
         busy = false;
         visible('updateProgress', false);

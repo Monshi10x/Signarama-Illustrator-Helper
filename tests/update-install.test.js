@@ -74,6 +74,13 @@ test('nothing in the updater opens another window', () => {
   }
 });
 
+test('only js/panel-reload.js reloads the page, because Illustrator gives a reloaded page no Node', () => {
+  const folder = path.join(__dirname, '..', 'js');
+  for(const name of ['main.js', 'dev-reload.js', 'update/ui.js', 'publish/ui.js']) assert.doesNotMatch(fs.readFileSync(path.join(folder, name), 'utf8'), /location\.reload/, name);
+  const html = fs.readFileSync(path.join(folder, '..', 'index.html'), 'utf8');
+  assert.match(html, /<head>/); assert.match(html, /js\/panel-reload\.js/);
+});
+
 function panel(options) {
   const elements = {}, listeners = {}, timers = [], store = Object.assign({}, options.store), calls = [];
   const get = (id) => elements[id] || (elements[id] = {listeners: {}, attrs: {}, classes: new Set(['hidden']), textContent: '', addEventListener(n, f) {this.listeners[n] = f;}, setAttribute(k, v) {this.attrs[k] = v;}, classList: {toggle: (n, on) => elements[id].classes[on ? 'add' : 'delete'](n)}});
@@ -85,7 +92,7 @@ function panel(options) {
   };
   const context = {
     document: {getElementById: get, addEventListener: (n, f) => {listeners[n] = f;}}, console: {log() {}, error() {}}, process: {platform: 'win32'}, __dirname: '.',
-    localStorage: {getItem: (k) => store[k] || null, setItem: (k, v) => {store[k] = v;}, removeItem: (k) => {delete store[k];}}, location: {reload() {calls.push('reload');}},
+    localStorage: {getItem: (k) => store[k] || null, setItem: (k, v) => {store[k] = v;}, removeItem: (k) => {delete store[k];}}, SRHReload() {calls.push('reload');},
     __adobe_cep__: {getSystemPath: () => 'file:///C:/Program%20Files/CEP/Helper'}, setTimeout: (f) => timers.push(f),
     require: (name) => {if(name === 'path') return path.win32; assert.equal(name, 'C:\\Program Files\\CEP\\Helper\\js\\update\\runtime.js'); return runtime;}
   };
