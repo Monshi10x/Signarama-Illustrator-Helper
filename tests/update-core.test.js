@@ -42,8 +42,8 @@ test('colour scan reads paths and text frames directly and exposes chunk progres
 
 test('colour rows support copy, paste, and deferred rich-black repair', () => {
   const script = fs.readFileSync(path.join(__dirname, '..', 'js', 'main.js'), 'utf8');
-  assert.match(script, /copyButton\.textContent = 'Copy'/);
-  assert.match(script, /pasteButton\.textContent = 'Paste'/);
+  assert.match(script, /copyButton\.title = 'Copy this row colour values'/);
+  assert.match(script, /pasteButton\.title = 'Paste copied colour values into this row'/);
   assert.match(script, /Colour values pasted\. Click Apply to update the document\./);
   assert.match(script, /Rich black values populated \('/);
   assert.doesNotMatch(script, /applyValues\(\(\) => \{showToast\('Rich black updated/);
@@ -55,7 +55,7 @@ test('colour settings control the rich-black target and paste compatibility', ()
   for(const id of ['richBlackC', 'richBlackM', 'richBlackY', 'richBlackK']) assert.match(html, new RegExp('id="' + id + '"'));
   assert.match(script, /getRichBlackTarget\(\)/);
   assert.match(script, /btn\.dataset\.colourMode !== copiedColourValues\.mode/);
-  assert.match(script, /label\.style\.flex = '0 0 46px'/);
+  assert.match(script, /\['Fills', fillRows\], \['Strokes', strokeRows\]/);
 });
 
 test('lightboxes use the visible view center and Proofs exposes fixed fetch hosts', () => {

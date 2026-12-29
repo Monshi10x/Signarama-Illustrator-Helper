@@ -178,6 +178,7 @@
     lastEdit: null,
     mode: 'CMYK'
   };
+  let isDistortingPictures = false;
   let lightboxMeasureLiveTimer = null;
   let lightboxMeasureLiveInFlight = false;
   let lightboxMeasureLiveDocumentKey = '';
@@ -234,6 +235,15 @@
       return raw ? JSON.parse(raw) : null;
     } catch(_eNestRuntimeRead) {
       return null;
+    }
+  }
+
+  function readReply(raw) {
+    const rawText = String(raw || '');
+    try {return JSON.parse(rawText);} catch(_ePfJson) {
+      // Some Illustrator/CEP combinations serialize ExtendScript objects
+      // as parenthesized JavaScript object literals rather than strict JSON.
+      try {return Function('return ' + rawText)();} catch(_ePfObjectLiteral) {return null;}
     }
   }
 
@@ -583,6 +593,23 @@
     const ab = $('btnArtboardPerItem');
     if(ab) ab.onclick = () => runButtonJsxOperation('signarama_helper_createArtboardsFromSelection()', {logFn: log, toastTitle: 'Artboard per selection'});
 
+    // Pictures in a 4 point distort: Illustrator has saved them to folder, js/picture-warp.js
+    // bends them, and Illustrator puts them back.
+    async function distortPictures(sent, folder) {
+      const fs = require('fs'), path = require('path');
+      const files = PictureWarp.readSvg(fs.readFileSync(path.join(folder, 'pictures.svg'), 'utf8'));
+      const pictures = [];
+      for(let i = 0; i < sent.pictures.length; i++) {
+        const file = files['srhpic' + i];
+        if(!file) throw new Error('Illustrator did not hand over picture ' + (i + 1) + '.');
+        const bent = await PictureWarp.warpToPng(file, sent.pictures[i], sent.target);
+        if(!bent) {pictures.push(null); continue;}
+        const name = path.join(folder, 'picture-' + i + '.png');
+        fs.writeFileSync(name, bent.png);
+        pictures.push({file: name.replace(/\\/g, '/'), bounds: bent.bounds});
+      }
+      return new Promise(resolve => callJSX('signarama_helper_concept_placePictures("' + jsxEscapeDoubleQuoted(JSON.stringify({pictures: pictures})) + '")', resolve));
+    }
     const conceptDistort = $('btnConceptFourPointDistort');
     const conceptDistortAutoOutlineStroke = $('conceptDistortAutoOutlineStroke');
     const conceptDistortAutoOutlineText = $('conceptDistortAutoOutlineText');
@@ -637,6 +664,14 @@
             let applyAttempts = 0;
             const maxApplyAttempts = 60;
             let applyInFlight = false;
+            let pictureFolder = '';
+            try {pictureFolder = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'signarama-distort-'));} catch(_eFolder) { }
+            function finish(applyText) {
+              isDistortingPictures = false;
+              if(pictureFolder) try {require('fs').rmdirSync(pictureFolder, {recursive: true});} catch(_eTidy) { }
+              log(applyText);
+              notifyOperationResult(applyText, {toastTitle: '4 point distort'});
+            }
             const applyPoll = window.setInterval(function() {
               if(applyInFlight) return;
               applyInFlight = true;
@@ -644,15 +679,18 @@
               const opts = {
                 autoOutlineStroke: !!(conceptDistortAutoOutlineStroke && conceptDistortAutoOutlineStroke.checked),
                 autoOutlineText: !!(conceptDistortAutoOutlineText && conceptDistortAutoOutlineText.checked),
-                autoGroup: !!(conceptDistortAutoGroup && conceptDistortAutoGroup.checked)
+                autoGroup: !!(conceptDistortAutoGroup && conceptDistortAutoGroup.checked),
+                folder: pictureFolder.replace(/\\/g, '/')
               };
               callJSX('signarama_helper_concept_applyFourPointDistort(' + JSON.stringify(opts) + ')', function(applyRes) {
                 applyInFlight = false;
                 const applyText = String(applyRes || '');
                 if(/^No artwork selected/i.test(applyText) && applyAttempts < maxApplyAttempts) return;
                 window.clearInterval(applyPoll);
-                log(applyText);
-                notifyOperationResult(applyText, {toastTitle: '4 point distort'});
+                if(applyText.indexOf('PICTURES:') !== 0) {finish(applyText); return;}
+                isDistortingPictures = true;
+                showToast('Distorting pictures...', {type: 'info', title: '4 point distort', duration: 4000});
+                distortPictures(readReply(applyText.slice(9)), pictureFolder).then(finish, error => finish('Error: The pictures could not be distorted, so the artwork was left as it was. ' + error.message));
               });
             }, 1000);
           });
@@ -4238,48 +4276,18 @@
         coloursHasPendingChanges = false;
         if(typeof window.refreshColoursApplyState === 'function') window.refreshColoursApplyState();
 
-        const rowsFragment = document.createDocumentFragment();
+        const rowsFragment = document.createDocumentFragment(), fillRows = [], strokeRows = [];
         data.forEach((entry) => {
           const row = document.createElement('div');
-          row.className = 'row colour-row-shell';
-          row.style.alignItems = 'center';
-          row.style.gap = '10px';
+          row.className = 'colour-row-shell';
 
           const swatch = document.createElement('div');
-          swatch.style.width = '68px';
-          swatch.style.height = '34px';
-          swatch.style.minWidth = '68px';
-          swatch.style.minHeight = '34px';
-          swatch.style.maxWidth = '68px';
-          swatch.style.maxHeight = '34px';
-          swatch.style.flex = '0 0 68px';
-          swatch.style.border = '1px solid #444';
-          swatch.style.borderRadius = '6px';
+          swatch.className = 'colour-swatch';
           swatch.style.background = entry.hex || '#000000';
           const baseSwatchHex = entry.hex || '#000000';
 
           const cmyk = getDisplayCmyk(entry);
-          const typeText = String(entry.type || 'fill').toUpperCase();
-          const cmykLine = 'C ' + round1(cmyk.c) + '  M ' + round1(cmyk.m) + '  Y ' + round1(cmyk.y) + '  K ' + round1(cmyk.k);
           const showBlackHazard = isBlackLike(cmyk, entry.hex) && !isNearRichBlack(cmyk, 8);
-
-          const label = document.createElement('div');
-          label.style.display = 'flex';
-          label.style.flexDirection = 'column';
-          label.style.gap = '2px';
-          label.style.minWidth = '46px';
-          label.style.flex = '0 0 46px';
-          const labelTop = document.createElement('div');
-          labelTop.textContent = typeText;
-          labelTop.style.fontSize = '12px';
-          labelTop.style.fontWeight = '700';
-          labelTop.style.color = '#d7d7d7';
-          const labelBottom = document.createElement('div');
-          labelBottom.textContent = '';
-          labelBottom.style.fontSize = '11px';
-          labelBottom.style.color = '#bcbcbc';
-          label.appendChild(labelTop);
-          label.appendChild(labelBottom);
 
           const inputs = [];
           if(colourEditState.mode === 'RGB') {
@@ -4427,20 +4435,22 @@
             inp.dataset.focusIndex = String(idx);
           });
 
+          row.style.setProperty('--inputs', String(inputs.length));
           row.appendChild(swatch);
-          row.appendChild(label);
           inputWraps.forEach(w => row.appendChild(w));
           const copyButton = document.createElement('button');
-          copyButton.type = 'button'; copyButton.className = 'btn2'; copyButton.textContent = 'Copy';
-          copyButton.title = 'Copy this row colour values'; copyButton.style.padding = '3px 7px'; copyButton.style.flex = '0 0 auto';
+          copyButton.type = 'button'; copyButton.className = 'btn2 colour-row-button';
+          copyButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V4h11v1"/></svg>';
+          copyButton.title = 'Copy this row colour values'; copyButton.setAttribute('aria-label', copyButton.title);
           copyButton.addEventListener('click', () => {
             copiedColourValues = {mode: colourEditState.mode, values: inputs.map(inp => inp.value)};
             Array.prototype.forEach.call(list.querySelectorAll('[data-colour-paste]'), btn => {btn.disabled = btn.dataset.colourMode !== copiedColourValues.mode || Number(btn.dataset.colourCount) !== copiedColourValues.values.length;});
             showToast('Colour values copied.', {type:'success', title:'Colours'});
           });
           const pasteButton = document.createElement('button');
-          pasteButton.type = 'button'; pasteButton.className = 'btn2'; pasteButton.textContent = 'Paste';
-          pasteButton.title = 'Paste copied colour values into this row'; pasteButton.style.padding = '3px 7px'; pasteButton.style.flex = '0 0 auto';
+          pasteButton.type = 'button'; pasteButton.className = 'btn2 colour-row-button';
+          pasteButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v4H9zM15 6h3v14H6V6h3M12 11v6M9.500 14.500L12 17l2.500-2.500"/></svg>';
+          pasteButton.title = 'Paste copied colour values into this row'; pasteButton.setAttribute('aria-label', pasteButton.title);
           pasteButton.setAttribute('data-colour-paste', 'true');
           pasteButton.dataset.colourMode = colourEditState.mode; pasteButton.dataset.colourCount = String(inputs.length);
           pasteButton.disabled = !copiedColourValues || copiedColourValues.mode !== colourEditState.mode || copiedColourValues.values.length !== inputs.length;
@@ -4455,20 +4465,16 @@
           if(showBlackHazard) {
             const richBlackTarget = getRichBlackTarget();
             const richBlackText = 'C' + round1(richBlackTarget.c) + ' M' + round1(richBlackTarget.m) + ' Y' + round1(richBlackTarget.y) + ' K' + round1(richBlackTarget.k);
-            const hazard = document.createElement('span');
-            hazard.textContent = '\u26A0';
-            hazard.title = 'Black colour is not close to target rich black (' + richBlackText + ').';
-            hazard.style.color = '#ffba00';
-            hazard.style.fontWeight = '800';
-            hazard.style.fontSize = '16px';
-            hazard.style.marginLeft = '2px';
-            hazard.style.flex = '0 0 auto';
-            row.appendChild(hazard);
-            if(colourEditState.mode === 'CMYK') {
+            const warning = 'Black colour is not close to target rich black (' + richBlackText + ').';
+            // One warning that's also the fix button. An RGB document has no fix.
+            if(colourEditState.mode !== 'CMYK') {
+              const hazard = document.createElement('span');
+              hazard.className = 'colour-hazard'; hazard.textContent = '\u26A0'; hazard.title = warning;
+              row.appendChild(hazard);
+            } else {
               const fix = document.createElement('button');
-              fix.type = 'button'; fix.className = 'btn2'; fix.textContent = '\u2692';
-              fix.title = 'Fix rich black to ' + richBlackText;
-              fix.style.padding = '2px 6px'; fix.style.minWidth = '28px'; fix.style.flex = '0 0 auto';
+              fix.type = 'button'; fix.className = 'btn2 colour-row-button colour-hazard'; fix.textContent = '\u26A0';
+              fix.title = warning + ' Click to fix it.'; fix.setAttribute('aria-label', 'Fix rich black to ' + richBlackText);
               fix.addEventListener('click', () => {
                 inputs[0].value = richBlackTarget.c; inputs[1].value = richBlackTarget.m; inputs[2].value = richBlackTarget.y; inputs[3].value = richBlackTarget.k;
                 markRowDirty(); previewSwatch();
@@ -4477,7 +4483,15 @@
               row.appendChild(fix);
             }
           }
-          rowsFragment.appendChild(row);
+          (String(entry.type).toLowerCase() === 'stroke' ? strokeRows : fillRows).push(row);
+        });
+        [['Fills', fillRows], ['Strokes', strokeRows]].forEach(([title, rows]) => {
+          if(!rows.length) return;
+          const heading = document.createElement('h3');
+          heading.className = 'colour-heading';
+          heading.textContent = title + ' (' + rows.length + ')';
+          rowsFragment.appendChild(heading);
+          rows.forEach(row => rowsFragment.appendChild(row));
         });
         list.appendChild(rowsFragment);
 
@@ -5393,14 +5407,6 @@
       if(icon) icon.textContent = state === 'complete' ? '✓' : (state === 'failed' ? '×' : (state === 'running' ? '…' : step.getAttribute('data-preflight-step')));
     }
     function setStep(state) {showStep(firstStep, state);}
-    function readReply(raw) {
-      const rawText = String(raw || '');
-      try {return JSON.parse(rawText);} catch(_ePfJson) {
-        // Some Illustrator/CEP combinations serialize ExtendScript objects
-        // as parenthesized JavaScript object literals rather than strict JSON.
-        try {return Function('return ' + rawText)();} catch(_ePfObjectLiteral) {return null;}
-      }
-    }
     // Runs the given checks one after another. Each calls back when it's over, whatever it found.
     function runChecks(checks) {
       if(!runBtn || runBtn.disabled) return;
@@ -5616,7 +5622,7 @@
     return jsxRequestInFlight || jsxRequestQueue.length > 0;
   }
   // For js/dev-reload.js: is there anything a reload would lose?
-  window.SRHPanel = {isBusy: () => isHostBusy() || isNestRunning() || coloursHasPendingChanges || coloursScanInProgress};
+  window.SRHPanel = {isBusy: () => isHostBusy() || isDistortingPictures || isNestRunning() || coloursHasPendingChanges || coloursScanInProgress};
 
   function drainJSXQueue() {
     if(jsxRequestInFlight || !jsxRequestQueue.length) return;

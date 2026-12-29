@@ -10456,17 +10456,35 @@ this.atlas_dimensions_clear = function() {
 /* ---------------- Concept: 4 point distort ---------------- */
 var _srh_conceptFourPointTargets = null;
 
+// An item's bounds without what a clipping mask hides, which Illustrator's own bounds include.
+function _srh_conceptVisibleBounds(item, includeStroke) {
+  function own() {
+    try {return includeStroke ? item.visibleBounds : item.geometricBounds;} catch(_eOwn) { }
+    try {return item.visibleBounds;} catch(_eOwn1) {return null;}
+  }
+  if(item.typename !== 'GroupItem' || !(item.clipped || item.groupItems.length)) return own();
+  var all = null, mask = null;
+  for(var i = 0; i < item.pageItems.length; i++) {
+    var child = item.pageItems[i], b = _srh_conceptVisibleBounds(child, includeStroke);
+    if(!b) continue;
+    var isMask = false;
+    try {isMask = item.clipped && (child.typename === 'CompoundPathItem' ? child.pathItems[0].clipping : child.clipping);} catch(_eMask) { }
+    if(isMask) mask = b;
+    else all = all ? [Math.min(all[0], b[0]), Math.max(all[1], b[1]), Math.max(all[2], b[2]), Math.min(all[3], b[3])] : b;
+  }
+  if(!mask) return all || own();
+  if(!all) return mask;
+  var cropped = [Math.max(all[0], mask[0]), Math.min(all[1], mask[1]), Math.min(all[2], mask[2]), Math.max(all[3], mask[3])];
+  return cropped[2] > cropped[0] && cropped[1] > cropped[3] ? cropped : mask;
+}
+
 function _srh_conceptBoundsOfSelection(sel, includeStroke) {
   if(!sel || !sel.length) return null;
   var b = null;
   for(var i = 0; i < sel.length; i++) {
     var it = sel[i];
     if(!it) continue;
-    var vb = null;
-    try {vb = includeStroke ? it.visibleBounds : it.geometricBounds;} catch(_eCvb0) {vb = null;}
-    if((!vb || vb.length !== 4) && !includeStroke) {
-      try {vb = it.visibleBounds;} catch(_eCvb1) {vb = null;}
-    }
+    var vb = _srh_conceptVisibleBounds(it, includeStroke);
     if(!vb || vb.length !== 4) continue;
     if(!b) b = {left: vb[0], top: vb[1], right: vb[2], bottom: vb[3]};
     else {
@@ -10655,6 +10673,119 @@ function signarama_helper_concept_captureFourPointClickPath() {
   return 'Captured 4 clicked document points for Concept 4 point distort.';
 }
 
+/* Pictures can't be bent by a script, so the panel does it (js/picture-warp.js):
+ * 1. _srh_conceptSendPictures copies them to a new document and saves that as an SVG, which
+ *    holds each picture's own pixels. That takes about 3 s whatever their size. Exporting
+ *    them as a drawn image instead took 4 s for every megapixel.
+ * 2. The panel bends each one and saves it as a PNG.
+ * 3. signarama_helper_concept_placePictures puts those in, then bends the vector artwork.
+ * Nothing in the artwork is bent or removed until every new picture is in. */
+var _srh_conceptPending = null;
+
+function _srh_conceptFindPictures(item, found) {
+  if(item.typename === 'RasterItem' || item.typename === 'PlacedItem') found.push(item);
+  else if(item.typename === 'GroupItem') for(var i = 0; i < item.pageItems.length; i++) _srh_conceptFindPictures(item.pageItems[i], found);
+  return found;
+}
+
+function _srh_conceptPictureName(item) {
+  try {if(item.name) return '"' + item.name + '"';} catch(_eName) { }
+  try {return '"' + decodeURI(item.file.name) + '"';} catch(_eFile) { }
+  return 'a picture';
+}
+
+function _srh_conceptSendPictures(doc, pictures, src, folder) {
+  var sent = [], temp = app.documents.add(DocumentColorSpace.RGB, 1000, 1000), current = null;
+  try {
+    for(var i = 0; i < pictures.length; i++) {
+      var original = pictures[i];
+      current = original;
+      var from = original.geometricBounds, holder = temp.layers[0].groupItems.add();
+      // Illustrator can't copy straight into a group in another document.
+      var copy = original.duplicate(temp.layers[0], ElementPlacement.PLACEATEND), size = Math.max(from[2] - from[0], from[1] - from[3]);
+      copy.move(holder, ElementPlacement.PLACEATEND);
+      if(size > 900) copy.resize(90000 / size, 90000 / size);
+      copy.position = [0, 1000];
+      var to = copy.geometricBounds;
+      if(copy.typename === 'PlacedItem') copy.embed();
+      var raster = holder.pageItems.length === 1 ? holder.pageItems[0] : holder;
+      var isRaster = raster.typename === 'RasterItem', box = isRaster ? raster.boundingBox : null;
+      // A placed PDF turns into artwork, and a picture this large would be too much for the panel.
+      if(!isRaster || (box[2] - box[0]) * (box[1] - box[3]) > 120e6) {
+        var how = new RasterizeOptions(), b = holder.visibleBounds;
+        how.resolution = Math.max(72, Math.min(2400, 72 * 3000 / Math.max(b[2] - b[0], b[1] - b[3])));
+        how.transparency = true;
+        how.antiAliasingMethod = AntiAliasingMethod.ARTOPTIMIZED;
+        raster = temp.rasterize(holder, b, how);
+        box = raster.boundingBox;
+      }
+      raster.name = 'srhpic' + i;
+      var width = Math.round(box[2] - box[0]), height = Math.round(box[1] - box[3]), m = raster.matrix, corners = [];
+      var at = [[0, 0], [width, 0], [0, height]];
+      for(var c = 0; c < 3; c++) {
+        var x = m.mValueTX + m.mValueA * at[c][0] - m.mValueC * at[c][1], y = m.mValueTY + m.mValueB * at[c][0] - m.mValueD * at[c][1];
+        // From the copy back to where the original is, then across the artwork from 0 to 1.
+        x = from[0] + (x - to[0]) * (from[2] - from[0]) / (to[2] - to[0]);
+        y = from[1] + (y - to[1]) * (from[1] - from[3]) / (to[1] - to[3]);
+        corners.push({u: (x - src.left) / (src.right - src.left), v: (src.top - y) / (src.top - src.bottom)});
+      }
+      sent.push({width: width, height: height, corners: corners});
+    }
+    current = null;
+    var options = new ExportOptionsSVG();
+    options.embedRasterImages = true;
+    temp.exportFile(new File(folder + '/pictures.svg'), ExportType.SVG, options);
+  } catch(error) {
+    throw new Error(current ? 'Could not read ' + _srh_conceptPictureName(current) + '. If it is a linked file, check it is not missing. (' + error.message + ')' : error.message);
+  } finally {
+    temp.close(SaveOptions.DONOTSAVECHANGES);
+    doc.activate();
+  }
+  return sent;
+}
+
+function signarama_helper_concept_placePictures(json) {
+  var pending = _srh_conceptPending, files = JSON.parse(json).pictures, added = [];
+  _srh_conceptPending = null;
+  if(!pending) return 'Error: The distort was interrupted, so the artwork was left as it was. Run it again.';
+  var doc = pending.doc;
+  try {
+    doc.activate();
+    for(var i = 0; i < files.length; i++) {
+      if(!files[i]) continue;
+      var original = pending.pictures[i], b = files[i].bounds, holder = original.layer.groupItems.add();
+      added.push(holder);
+      var placed = holder.placedItems.add();
+      placed.file = new File(files[i].file);
+      placed.width = b[2] - b[0];
+      placed.height = b[1] - b[3];
+      placed.position = [b[0], b[1]];
+      placed.embed();
+      var bent = holder.pageItems[0];
+      bent.name = original.name;
+      bent.opacity = original.opacity;
+      bent.blendingMode = original.blendingMode;
+      bent.move(original, ElementPlacement.PLACEBEFORE);
+      added[added.length - 1] = bent;
+      holder.remove();
+    }
+  } catch(error) {
+    for(var a = 0; a < added.length; a++) {try {added[a].remove();} catch(_eUndo) { }}
+    return 'Error: Could not put the distorted pictures in, so the artwork was left as it was. If the artwork is on a locked layer, unlock it. (' + error.message + ')';
+  }
+  // Pictures wholly hidden by their crop have no file: they stay as they are.
+  for(var r = 0; r < files.length; r++) if(files[r]) pending.pictures[r].remove();
+  var points = 0, selection = [];
+  for(var s = 0; s < pending.items.length; s++) {
+    points += _srh_conceptDistortItem(pending.items[s], pending.src, pending.target);
+    selection.push(pending.items[s]);
+  }
+  for(var n = 0; n < added.length; n++) if(added[n].parent.typename === 'Layer') selection.push(added[n]);
+  try {doc.selection = selection;} catch(_eSelection) { }
+  try {app.redraw();} catch(_eRedraw) { }
+  return '4 point distort applied to ' + added.length + ' picture' + (added.length === 1 ? '' : 's') + (points ? ' and ' + points + ' path points' : '') + '.' + pending.suffix;
+}
+
 function signarama_helper_concept_applyFourPointDistort(options) {
   if(!app.documents.length) return 'No open document.';
   if(!_srh_conceptFourPointTargets || _srh_conceptFourPointTargets.length !== 4) return 'Error: Capture 4 target points first.';
@@ -10664,6 +10795,7 @@ function signarama_helper_concept_applyFourPointDistort(options) {
   if(!sel || !sel.length) return 'No artwork selected to distort.';
   var changed = 0;
   var notes = [];
+  _srh_conceptPending = null;
   try {app.beginUndoGroup('SRH Concept 4 point distort');} catch(_eCug0) { }
   try {
     notes = _srh_conceptPreflightSelection(doc, opts);
@@ -10671,11 +10803,22 @@ function signarama_helper_concept_applyFourPointDistort(options) {
     if(!sel || !sel.length) return 'No artwork selected to distort.';
     var src = _srh_conceptBoundsOfSelection(sel, opts.includeStroke);
     if(!src) return 'Error: Could not read selected artwork bounds.';
+    var pictures = [];
+    for(var f = 0; f < sel.length; f++) _srh_conceptFindPictures(sel[f], pictures);
+    if(pictures.length) {
+      if(!options || !options.folder) return 'Error: Pictures can only be distorted from the panel.';
+      var items = [];
+      // Pictures selected by themselves are replaced, not bent in place.
+      for(var k = 0; k < sel.length; k++) if(sel[k].typename !== 'RasterItem' && sel[k].typename !== 'PlacedItem') items.push(sel[k]);
+      var sent = _srh_conceptSendPictures(doc, pictures, src, options.folder);
+      _srh_conceptPending = {doc: doc, pictures: pictures, items: items, src: src, target: _srh_conceptFourPointTargets, suffix: notes.length ? ' Preflight: ' + notes.join(', ') + '.' : ''};
+      return 'PICTURES:' + JSON.stringify({pictures: sent, target: _srh_conceptFourPointTargets});
+    }
     for(var i = 0; i < sel.length; i++) changed += _srh_conceptDistortItem(sel[i], src, _srh_conceptFourPointTargets);
   } finally {
     try {app.endUndoGroup();} catch(_eCug1) { }
   }
-  if(!changed) return 'Error: No editable vector paths found. Expand text/symbols/images before using 4 point distort.';
+  if(!changed) return 'Error: No pictures or editable paths found. Expand text or symbols before using 4 point distort.';
   try {app.redraw();} catch(_eCred0) { }
   var suffix = notes.length ? ' Preflight: ' + notes.join(', ') + '.' : '';
   return '4 point distort applied to ' + changed + ' path points.' + suffix;

@@ -71,7 +71,7 @@
       <div class="card">
         <button class="btn" id="btnConceptFourPointDistort" type="button">
           <span class="btnText">4 point distort</span>
-          <span class="info" data-tip="Click four document locations clockwise to record target corners, then select artwork to distort. Points are used in top-left, top-right, bottom-right, bottom-left order.">i</span>
+          <span class="info" data-tip="Click four document locations clockwise to record target corners, then select artwork to distort. Pictures in the selection are distorted too. Points are used in top-left, top-right, bottom-right, bottom-left order.">i</span>
         </button>
         <div class="cardHead">
           <div class="cardTitle">4 point distort workflow</div>
@@ -476,10 +476,8 @@
         </div>
       </div>
 
-      <div class="card">
-        <div class="cardHead">
-          <div class="cardTitle">Settings</div>
-        </div>
+      <details id="dimensionSettings" class="card fold">
+        <summary>Settings</summary>
         <div class="grid2">
           <label class="fld">
             <span>Offset from object (mm)</span>
@@ -532,7 +530,7 @@
             </label>
           </div>
         </div>
-      </div>
+      </details>
 
       <div class="card">
         <div class="cardHead">
@@ -1382,6 +1380,7 @@
   <script src="js/dimensions-logic.js"></script>
   <script src="js/mouse-watch.js"></script>
   <script src="js/preflight-logic.js"></script>
+  <script src="js/picture-warp.js"></script>
   <script src="js/main.js"></script>
   <script src="js/dev-reload.js"></script>
 </body>
