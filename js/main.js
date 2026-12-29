@@ -593,14 +593,15 @@
     const ab = $('btnArtboardPerItem');
     if(ab) ab.onclick = () => runButtonJsxOperation('signarama_helper_createArtboardsFromSelection()', {logFn: log, toastTitle: 'Artboard per selection'});
 
-    // Pictures in a 4 point distort: Illustrator has saved them to folder, js/picture-warp.js
-    // bends them, and Illustrator puts them back.
+    // Pictures in a 4 point distort: linked ones are read from their own file and Illustrator
+    // has saved the rest to folder. js/picture-warp.js bends them, and Illustrator puts them back.
     async function distortPictures(sent, folder) {
       const fs = require('fs'), path = require('path');
-      const files = PictureWarp.readSvg(fs.readFileSync(path.join(folder, 'pictures.svg'), 'utf8'));
+      const files = sent.pictures.every(picture => picture.file) ? {} : PictureWarp.readSvg(fs.readFileSync(path.join(folder, 'pictures.svg'), 'utf8'));
       const pictures = [];
       for(let i = 0; i < sent.pictures.length; i++) {
-        const file = files['srhpic' + i];
+        const linked = sent.pictures[i];
+        const file = linked.file ? {type: linked.type, data: fs.readFileSync(linked.file)} : files['srhpic' + i];
         if(!file) throw new Error('Illustrator did not hand over picture ' + (i + 1) + '.');
         const bent = await PictureWarp.warpToPng(file, sent.pictures[i], sent.target);
         if(!bent) {pictures.push(null); continue;}

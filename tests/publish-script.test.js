@@ -46,11 +46,12 @@ test('a new script goes to jsx/scripts on the main branch', async () => {
 test('replacing or a likely mistake asks first; the same script is left alone', async () => {
   const {api, github} = await ready({'Fit.jsx': 'old'});
   const job = {name: 'fit.jsx', source: 'var a = 1;', password: PASSWORD};
-  assert.equal((await api.publish(job)).status, 'confirm'); assert.equal(github.calls.some((c) => c.method === 'PUT'), false);
+  assert.deepEqual(await api.publish(job), {status: 'confirm', name: 'Fit.jsx', exists: true, warning: ''}); assert.equal(github.calls.some((c) => c.method === 'PUT'), false);
   assert.deepEqual(await api.publish(Object.assign({confirmed: true}, job)), {status: 'published', name: 'Fit.jsx', branch: 'master', replaced: true});
   assert.equal(github.calls.pop().body.sha, scripts.blobSha(Buffer.from('old')));
   assert.equal((await api.publish({name: 'Fit', source: 'old', password: PASSWORD})).status, 'unchanged');
-  assert.equal((await api.publish({name: 'New', source: 'var = ;', password: PASSWORD})).status, 'confirm');
+  const mistake = await api.publish({name: 'New', source: 'var = ;', password: PASSWORD});
+  assert.equal(mistake.status, 'confirm'); assert.equal(mistake.exists, false); assert.match(mistake.warning, /mistake/);
 });
 
 test('unsafe names, keys in scripts and refused keys are stopped', async () => {

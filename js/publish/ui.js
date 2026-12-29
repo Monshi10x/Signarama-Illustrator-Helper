@@ -19,11 +19,14 @@
       busy = on;
       el('btnPublishScript').disabled = on;
       el('btnPublishSave').disabled = on;
+      el('btnPublishConfirm').disabled = on;
       if(on) say(label);
     }
     function resetConfirm() {
+      if(confirming) say('');
       confirming = '';
-      el('btnPublishScript').textContent = 'Publish to everyone';
+      show('publishConfirm', false);
+      show('btnPublishScript', true);
     }
     function showSetUp(on) {
       show('publishSetup', on);
@@ -93,8 +96,12 @@
         const result = await api.publish({name: name, source: text, password: password, confirmed: confirming === key});
         if(result.status === 'confirm') {
           confirming = key;
-          el('btnPublishScript').textContent = 'Publish anyway';
-          say(result.reasons.join(' ') + ' Press Publish anyway to go ahead.', 'warn');
+          el('btnPublishConfirm').textContent = result.exists ? 'Overwrite' : 'Publish anyway';
+          show('publishConfirm', true);
+          show('btnPublishScript', false);
+          say((result.warning ? result.warning + ' ' : '') + (result.exists ? '“' + result.name + '” already exists. Do you want to overwrite it?' : 'Do you want to publish it anyway?'), 'warn');
+          setBusy(false);
+          el('btnPublishCancel').focus();
         } else {
           resetConfirm();
           el('publishPassword').value = '';
@@ -123,6 +130,8 @@
       } catch(error) {say(error.message, 'bad');} finally {setBusy(false);}
     }
     el('btnPublishScript').addEventListener('click', publish);
+    el('btnPublishConfirm').addEventListener('click', publish);
+    el('btnPublishCancel').addEventListener('click', resetConfirm);
     el('btnPublishSave').addEventListener('click', save);
     el('btnPublishSetup').addEventListener('click', () => {showSetUp(true); say('');});
     el('btnPublishCancelSetup').addEventListener('click', () => {showSetUp(false); say('');});

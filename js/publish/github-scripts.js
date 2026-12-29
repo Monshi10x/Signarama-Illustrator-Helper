@@ -117,8 +117,8 @@ function create(options) {
 
   /**
    * job: {name, source, password, confirmed}
-   * Returns {status: 'confirm', reasons} until confirmed when there is something
-   * to agree to, else {status: 'published' | 'unchanged', name, branch, replaced}.
+   * Returns {status: 'confirm', exists, warning} until confirmed when there is
+   * something to agree to, else {status: 'published' | 'unchanged', name, branch, replaced}.
    */
   async function publish(job) {
     const name = scriptName(job.name);
@@ -135,10 +135,7 @@ function create(options) {
     const existing = (Array.isArray(listing.data) ? listing.data : []).find((entry) => String(entry.name).toLowerCase() === name.toLowerCase());
     const finalName = existing ? existing.name : name;
     if(existing && existing.sha === blobSha(content)) return {status: 'unchanged', name: finalName, branch};
-    const reasons = [];
-    if(existing) reasons.push('“' + finalName + '” is already published and will be replaced.');
-    if(warning) reasons.push(warning);
-    if(reasons.length && !job.confirmed) return {status: 'confirm', name: finalName, reasons};
+    if((existing || warning) && !job.confirmed) return {status: 'confirm', name: finalName, exists: !!existing, warning};
 
     const body = {message: (existing ? 'Update script: ' : 'Add script: ') + finalName, content: content.toString('base64'), branch};
     if(existing) body.sha = existing.sha;

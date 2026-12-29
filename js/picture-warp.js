@@ -153,10 +153,11 @@
   }
 
   // Panel only from here: decoding and encoding are the browser's.
+  // file is {type, base64} from the SVG, or {type, data} from disk.
   async function warpToPng(file, picture, target) {
     const place = plan(picture, target);
     if(!place) return null;
-    const blob = new Blob([Buffer.from(file.base64, 'base64')], {type: file.type});
+    const blob = new Blob([file.data || Buffer.from(file.base64, 'base64')], {type: file.type});
     // Shrinking a large picture first is quicker and keeps fine detail from shimmering.
     const width = Math.max(1, Math.min(picture.width, Math.ceil(picture.width * place.sourceScale))), height = Math.max(1, Math.min(picture.height, Math.ceil(picture.height * place.sourceScale)));
     const bitmap = await createImageBitmap(blob, width < picture.width || height < picture.height ? {resizeWidth: width, resizeHeight: height, resizeQuality: 'high'} : {});

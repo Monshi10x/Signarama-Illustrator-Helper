@@ -103,3 +103,5 @@ Before production, test offline/current/available checks, skip and remind-later,
 **Scripts > Publish a script** writes a file to `jsx/scripts` on the repository's default branch (`master`) through the GitHub API. That push starts the release workflow, so everyone gets the script with the next update.
 
 The repository is public, so no key is in the code. Each computer that may publish is set up once with a fine-grained GitHub key (this repository only, Contents: Read and write). It is encrypted with the publishing password (scrypt and AES-256-GCM) in `publish-key.json` under the root above. Neither the key nor the password is logged or saved with the panel settings.
+
+If the branch already has a script of that name (in any mix of capitals), the panel says it already exists and asks before overwriting it.

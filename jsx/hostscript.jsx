@@ -10694,12 +10694,97 @@ function _srh_conceptPictureName(item) {
   return 'a picture';
 }
 
+// The size and kind of a JPG or PNG, or null where the panel couldn't show it the way
+// Illustrator does: CMYK, turned by its camera, or too large.
+function _srh_conceptReadImageFile(file) {
+  var size = null, turned = false;
+  function number(count) {
+    var text = file.read(count), value = 0;
+    if(text.length !== count) throw new Error('The file ends early.');
+    for(var i = 0; i < count; i++) value = value * 256 + (text.charCodeAt(i) & 255);
+    return value;
+  }
+  file.encoding = 'BINARY';
+  if(!file.open('r')) return null;
+  try {
+    var start = number(2);
+    if(start === 0x8950) {
+      file.seek(16);
+      size = {type: 'image/png', width: number(4), height: number(4)};
+    } else if(start === 0xFFD8) {
+      while(!size) {
+        var marker = number(2);
+        if(marker === 0xFFFF) {file.seek(file.tell() - 1); continue;}
+        if(marker < 0xFFC0 || marker === 0xFFD9 || marker === 0xFFDA) return null;
+        var at = file.tell(), length = number(2);
+        if(marker <= 0xFFCF && marker !== 0xFFC4 && marker !== 0xFFC8 && marker !== 0xFFCC) {
+          number(1);
+          var height = number(2), width = number(2);
+          if(number(1) === 4) return null;
+          size = {type: 'image/jpeg', width: width, height: height};
+        } else if(marker === 0xFFE1 && length > 16) {
+          // The camera's details. Tag 0x0112 says which way up it was held.
+          var details = file.read(Math.min(length - 2, 4096));
+          if(details.indexOf('Exif') === 0) {
+            var isLittle = details.charAt(6) === 'I';
+            var tag = details.indexOf(isLittle ? '\x12\x01\x03\x00\x01\x00\x00\x00' : '\x01\x12\x00\x03\x00\x00\x00\x01');
+            if(tag >= 0) turned = details.charCodeAt(tag + (isLittle ? 8 : 9)) > 1;
+          }
+        }
+        file.seek(at + length);
+      }
+    }
+  } catch(_eRead) {return null;} finally {file.close();}
+  return size && !turned && size.width > 0 && size.height > 0 && size.width * size.height <= 120e6 ? size : null;
+}
+
+// A linked JPG or PNG, which the panel can read from disk by itself. Null for anything else.
+function _srh_conceptLinkedPicture(item, src) {
+  if(item.typename !== 'PlacedItem') return null;
+  try {
+    var file = item.file, size = _srh_conceptReadImageFile(file);
+    if(!size) return null;
+    // A linked picture's matrix counts down the page and starts from its bounding box.
+    // This turns it into an embedded one's.
+    var box = item.boundingBox, m = item.matrix, bounds = item.geometricBounds;
+    var same = {mValueA: m.mValueA, mValueB: -m.mValueB, mValueC: m.mValueC, mValueD: -m.mValueD,
+      mValueTX: m.mValueTX + m.mValueA * box[0] - m.mValueC * box[3], mValueTY: m.mValueTY - m.mValueB * box[0] + m.mValueD * box[3]};
+    var width = box[2] - box[0], height = box[1] - box[3];
+    // Should Illustrator ever describe one differently, the slower way is still right.
+    var right = same.mValueA * width, left = -same.mValueC * height, up = same.mValueB * width, down = -same.mValueD * height;
+    var found = [same.mValueTX + Math.min(0, right, left, right + left), same.mValueTY + Math.max(0, up, down, up + down),
+      same.mValueTX + Math.max(0, right, left, right + left), same.mValueTY + Math.min(0, up, down, up + down)];
+    for(var i = 0; i < 4; i++) if(!(Math.abs(found[i] - bounds[i]) <= 0.5)) return null;
+    return {file: file.fsName.replace(/\\/g, '/'), type: size.type, width: size.width, height: size.height, corners: _srh_conceptPictureCorners(same, width, height, src, null, null)};
+  } catch(_eLinked) {return null;}
+}
+
+// Where a picture's top-left, top-right and bottom-left are across the artwork, 0 to 1.
+// For a copy: to is its bounds, from is the original's.
+function _srh_conceptPictureCorners(m, width, height, src, from, to) {
+  var at = [[0, 0], [width, 0], [0, height]], corners = [];
+  for(var c = 0; c < 3; c++) {
+    var x = m.mValueTX + m.mValueA * at[c][0] - m.mValueC * at[c][1], y = m.mValueTY + m.mValueB * at[c][0] - m.mValueD * at[c][1];
+    if(to) {
+      x = from[0] + (x - to[0]) * (from[2] - from[0]) / (to[2] - to[0]);
+      y = from[1] + (y - to[1]) * (from[1] - from[3]) / (to[1] - to[3]);
+    }
+    corners.push({u: (x - src.left) / (src.right - src.left), v: (src.top - y) / (src.top - src.bottom)});
+  }
+  return corners;
+}
+
+// Linked JPGs and PNGs are read by the panel. Only a whole document can be exported, so
+// any other picture goes through a temporary one.
 function _srh_conceptSendPictures(doc, pictures, src, folder) {
-  var sent = [], temp = app.documents.add(DocumentColorSpace.RGB, 1000, 1000), current = null;
+  var sent = [], temp = null, current = null;
   try {
     for(var i = 0; i < pictures.length; i++) {
       var original = pictures[i];
       current = original;
+      var linked = _srh_conceptLinkedPicture(original, src);
+      if(linked) {sent.push(linked); continue;}
+      if(!temp) temp = app.documents.add(DocumentColorSpace.RGB, 1000, 1000);
       var from = original.geometricBounds, holder = temp.layers[0].groupItems.add();
       // Illustrator can't copy straight into a group in another document.
       var copy = original.duplicate(temp.layers[0], ElementPlacement.PLACEATEND), size = Math.max(from[2] - from[0], from[1] - from[3]);
@@ -10720,28 +10805,48 @@ function _srh_conceptSendPictures(doc, pictures, src, folder) {
         box = raster.boundingBox;
       }
       raster.name = 'srhpic' + i;
-      var width = Math.round(box[2] - box[0]), height = Math.round(box[1] - box[3]), m = raster.matrix, corners = [];
-      var at = [[0, 0], [width, 0], [0, height]];
-      for(var c = 0; c < 3; c++) {
-        var x = m.mValueTX + m.mValueA * at[c][0] - m.mValueC * at[c][1], y = m.mValueTY + m.mValueB * at[c][0] - m.mValueD * at[c][1];
-        // From the copy back to where the original is, then across the artwork from 0 to 1.
-        x = from[0] + (x - to[0]) * (from[2] - from[0]) / (to[2] - to[0]);
-        y = from[1] + (y - to[1]) * (from[1] - from[3]) / (to[1] - to[3]);
-        corners.push({u: (x - src.left) / (src.right - src.left), v: (src.top - y) / (src.top - src.bottom)});
-      }
-      sent.push({width: width, height: height, corners: corners});
+      var width = Math.round(box[2] - box[0]), height = Math.round(box[1] - box[3]);
+      sent.push({width: width, height: height, corners: _srh_conceptPictureCorners(raster.matrix, width, height, src, from, to)});
     }
     current = null;
+    if(!temp) return sent;
     var options = new ExportOptionsSVG();
     options.embedRasterImages = true;
     temp.exportFile(new File(folder + '/pictures.svg'), ExportType.SVG, options);
   } catch(error) {
     throw new Error(current ? 'Could not read ' + _srh_conceptPictureName(current) + '. If it is a linked file, check it is not missing. (' + error.message + ')' : error.message);
   } finally {
-    temp.close(SaveOptions.DONOTSAVECHANGES);
-    doc.activate();
+    if(temp) {
+      temp.close(SaveOptions.DONOTSAVECHANGES);
+      doc.activate();
+    }
   }
   return sent;
+}
+
+// Puts a bent picture just in front of its original. Leaves nothing behind if it can't.
+function _srh_conceptPutPictureIn(original, bentFile) {
+  var b = bentFile.bounds, holder = original.layer.groupItems.add(), bent = null;
+  try {
+    var placed = holder.placedItems.add();
+    placed.file = new File(bentFile.file);
+    placed.width = b[2] - b[0];
+    placed.height = b[1] - b[3];
+    placed.position = [b[0], b[1]];
+    placed.embed();
+    bent = holder.pageItems[0];
+    bent.name = original.name;
+    bent.opacity = original.opacity;
+    bent.blendingMode = original.blendingMode;
+    bent.move(original, ElementPlacement.PLACEBEFORE);
+    holder.remove();
+  } catch(error) {
+    try {app.redraw();} catch(_eRedraw) { }
+    try {if(bent) bent.remove();} catch(_eBent) { }
+    try {holder.remove();} catch(_eHolder) { }
+    throw error;
+  }
+  return bent;
 }
 
 function signarama_helper_concept_placePictures(json) {
@@ -10753,21 +10858,17 @@ function signarama_helper_concept_placePictures(json) {
     doc.activate();
     for(var i = 0; i < files.length; i++) {
       if(!files[i]) continue;
-      var original = pending.pictures[i], b = files[i].bounds, holder = original.layer.groupItems.add();
-      added.push(holder);
-      var placed = holder.placedItems.add();
-      placed.file = new File(files[i].file);
-      placed.width = b[2] - b[0];
-      placed.height = b[1] - b[3];
-      placed.position = [b[0], b[1]];
-      placed.embed();
-      var bent = holder.pageItems[0];
-      bent.name = original.name;
-      bent.opacity = original.opacity;
-      bent.blendingMode = original.blendingMode;
-      bent.move(original, ElementPlacement.PLACEBEFORE);
-      added[added.length - 1] = bent;
-      holder.remove();
+      // Now and then Illustrator says the layer can't be changed, and a moment later it can.
+      for(var attempt = 1; ; attempt++) {
+        try {
+          added.push(_srh_conceptPutPictureIn(pending.pictures[i], files[i]));
+          break;
+        } catch(error) {
+          if(attempt === 3) throw error;
+          app.redraw();
+          $.sleep(200);
+        }
+      }
     }
   } catch(error) {
     for(var a = 0; a < added.length; a++) {try {added[a].remove();} catch(_eUndo) { }}
