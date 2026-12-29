@@ -84,7 +84,8 @@ test('Preflight presents ten sequential checks and runs double-cut geometry asyn
   assert.match(main, /setStep\(lastIssues\.length \? 'failed' : 'complete'\)/);
   assert.match(main, /state === 'failed' \? '×'/);
   assert.match(main, /issueActions\.classList\.toggle\('hidden', !lastIssues\.length\)/);
-  assert.match(main, /retryBtn\.onclick/);
+  assert.match(main, /wireStep\(firstStep, retryBtn, runDoubleCutCheck\)/);
+  assert.match(main, /runChecks\(\[runDoubleCutCheck, textCheck, blackCheck\]\)/);
   assert.match(main, /collectGeometryPage/);
   assert.match(main, /batchSize: 25/);
   assert.match(main, /Function\('return ' \+ rawText\)\(\)/);

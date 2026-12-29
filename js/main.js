@@ -5386,23 +5386,40 @@
     const retryBtn = $('btnPreflightRetryDoubleCuts');
     const issueActions = $('preflightDoubleCutActions');
     let lastIssues = [];
-    function setStep(state) {
-      if(!firstStep) return;
-      firstStep.classList.toggle('running', state === 'running');
-      firstStep.classList.toggle('complete', state === 'complete');
-      firstStep.classList.toggle('failed', state === 'failed');
-      const icon = firstStep.querySelector('.preflight-step-icon');
-      if(icon) icon.textContent = state === 'complete' ? '✓' : (state === 'failed' ? '×' : (state === 'running' ? '…' : '1'));
+    function showStep(step, state) {
+      if(!step) return;
+      ['running', 'complete', 'failed'].forEach(name => step.classList.toggle(name, state === name));
+      const icon = step.querySelector('.preflight-step-icon');
+      if(icon) icon.textContent = state === 'complete' ? '✓' : (state === 'failed' ? '×' : (state === 'running' ? '…' : step.getAttribute('data-preflight-step')));
+    }
+    function setStep(state) {showStep(firstStep, state);}
+    function readReply(raw) {
+      const rawText = String(raw || '');
+      try {return JSON.parse(rawText);} catch(_ePfJson) {
+        // Some Illustrator/CEP combinations serialize ExtendScript objects
+        // as parenthesized JavaScript object literals rather than strict JSON.
+        try {return Function('return ' + rawText)();} catch(_ePfObjectLiteral) {return null;}
+      }
+    }
+    // Runs the given checks one after another. Each calls back when it's over, whatever it found.
+    function runChecks(checks) {
+      if(!runBtn || runBtn.disabled) return;
+      runBtn.disabled = true;
+      const queue = checks.slice();
+      loadJSX(function next() {
+        const check = queue.shift();
+        if(check) check(next); else runBtn.disabled = false;
+      });
     }
     function issuePathIndices() {
       const values = [];
       lastIssues.forEach(issue => (issue.pathIndices || []).forEach(index => {if(values.indexOf(index) < 0) values.push(index);}));
       return values;
     }
-    function runDoubleCutCheck() {
-      if(!runBtn || runBtn.disabled) return;
+    function runDoubleCutCheck(done) {
       if(typeof PreflightLogic === 'undefined') {
         showToast('Preflight comparison engine did not load.', {type: 'error', title: 'Preflight'});
+        done();
         return;
       }
       const colourName = String(($('preflightCutColourName') && $('preflightCutColourName').value) || 'CutContour').trim();
@@ -5411,68 +5428,134 @@
       const gridMm = num(($('preflightGridCellMm') && $('preflightGridCellMm').value) || 5);
       if(!colourName || !(toleranceMm > 0) || !(minimumMm > 0) || !(gridMm > 0)) {
         showToast('Enter a colour name and positive preflight geometry settings.', {type: 'warn', title: 'Preflight'});
+        done();
         return;
       }
-      runBtn.disabled = true; setStep('running'); lastIssues = [];
+      setStep('running'); lastIssues = [];
       if(issueActions) issueActions.classList.add('hidden');
       if(selectBtn) selectBtn.disabled = true;
       if(highlightBtn) highlightBtn.disabled = true;
-      loadJSX(function() {
-        const geometry = {colourName: colourName, pathCount: 0, paths: []};
-        function failGeometry(message) {
-          runBtn.disabled = false; setStep('idle');
-          showToast(String(message || 'Could not read cut path geometry.'), {type: 'error', title: 'Preflight'});
+      const geometry = {colourName: colourName, pathCount: 0, paths: []};
+      function failGeometry(message) {
+        setStep('idle');
+        showToast(String(message || 'Could not read cut path geometry.'), {type: 'error', title: 'Preflight'});
+        done();
+      }
+      function collectGeometryPage(startIndex) {
+        const request = jsxEscapeDoubleQuoted(JSON.stringify({colourName: colourName, startIndex: startIndex, batchSize: 25}));
+        const command = '((typeof signarama_helper_preflight_extractCutGeometry === "function") ? signarama_helper_preflight_extractCutGeometry : ((typeof $ !== "undefined" && $.global && typeof $.global.signarama_helper_preflight_extractCutGeometry === "function") ? $.global.signarama_helper_preflight_extractCutGeometry : function(){return "{\\"error\\":\\"Preflight geometry function not loaded.\\"}";}))("' + request + '")';
+        callJSX(command, function(raw) {
+          const page = readReply(raw);
+          if(!page) {
+            failGeometry('Could not read cut path geometry. Illustrator returned: ' + String(raw || '(empty response)').slice(0, 240));
+            return;
+          }
+          if(page.error) {failGeometry('Could not read cut path geometry: ' + page.error); return;}
+          geometry.paths = geometry.paths.concat(page.paths || []);
+          geometry.pathCount = geometry.paths.length;
+          if(!page.done && Number(page.nextIndex) > startIndex) {
+            setTimeout(function() {collectGeometryPage(Number(page.nextIndex));}, 0);
+            return;
+          }
+          compareCollectedGeometry();
+        });
+      }
+      function compareCollectedGeometry() {
+        const ptPerMm = 72 / 25.4;
+        PreflightLogic.findOverlapsAsync(geometry.paths, {
+          tolerancePt: toleranceMm * ptPerMm,
+          minimumPt: minimumMm * ptPerMm,
+          gridCellPt: gridMm * ptPerMm
+        }).then(result => {
+          lastIssues = result.issues || [];
+          if(selectBtn) selectBtn.disabled = !lastIssues.length;
+          if(highlightBtn) highlightBtn.disabled = !lastIssues.length;
+          if(issueActions) issueActions.classList.toggle('hidden', !lastIssues.length);
+          setStep(lastIssues.length ? 'failed' : 'complete');
+        }).catch(err => {
+          setStep('idle');
+          showToast('Double-cut comparison failed: ' + (err && err.message ? err.message : err), {type: 'error', title: 'Preflight'});
+        }).then(done);
+      }
+      collectGeometryPage(0);
+    }
+    // Clicking a step runs only that check. Its own buttons sit inside it.
+    function wireStep(step, retry, check) {
+      const run = () => runChecks([check]);
+      if(step) step.onclick = run;
+      if(step) step.onkeydown = (event) => {
+        if(event.target === step && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault(); run();}
+      };
+      if(retry) retry.onclick = (event) => {event.stopPropagation(); run();};
+    }
+    function richBlackTarget() {
+      const ink = (id, usual) => {const value = parseFloat($(id) && $(id).value); return isFinite(value) ? Math.max(0, Math.min(100, value)) : usual;};
+      return {c: ink('richBlackC', 60), m: ink('richBlackM', 60), y: ink('richBlackY', 60), k: ink('richBlackK', 100)};
+    }
+    // Steps 2 and 3 look through the artwork a slice at a time (signarama_helper_preflight_scan).
+    function artworkCheck(number, key, checkName, describe) {
+      const step = document.querySelector('[data-preflight-step="' + number + '"]');
+      const note = $('preflight' + key + 'Note'), actions = $('preflight' + key + 'Actions'), select = $('btnPreflightSelect' + key);
+      let options = null, hits = [], fingerprint = '';
+      function call(name, extra, reply) {
+        const json = jsxEscapeDoubleQuoted(JSON.stringify(Object.assign({}, options, extra)));
+        if(reply) callJSX(name + '("' + json + '")', reply);
+        else runButtonJsxOperation(name + '("' + json + '")', {logFn: log, toastTitle: 'Preflight'});
+      }
+      function check(done) {
+        const colourName = String(($('preflightCutColourName') && $('preflightCutColourName').value) || 'CutContour').trim();
+        options = {check: checkName, cutColourName: colourName, target: richBlackTarget()};
+        hits = []; fingerprint = '';
+        let unread = 0;
+        if(actions) actions.classList.add('hidden');
+        if(note) note.textContent = '';
+        showStep(step, 'running');
+        function fail(message) {
+          showStep(step, 'idle');
+          if(note) note.textContent = 'Not checked: ' + message;
+          done();
         }
-        function collectGeometryPage(startIndex) {
-          const request = jsxEscapeDoubleQuoted(JSON.stringify({colourName: colourName, startIndex: startIndex, batchSize: 25}));
-          const command = '((typeof signarama_helper_preflight_extractCutGeometry === "function") ? signarama_helper_preflight_extractCutGeometry : ((typeof $ !== "undefined" && $.global && typeof $.global.signarama_helper_preflight_extractCutGeometry === "function") ? $.global.signarama_helper_preflight_extractCutGeometry : function(){return "{\\"error\\":\\"Preflight geometry function not loaded.\\"}";}))("' + request + '")';
-          callJSX(command, function(raw) {
-            let page;
-            const rawText = String(raw || '');
-            try {page = JSON.parse(rawText);} catch(_ePfJson) {
-              // Some Illustrator/CEP combinations serialize ExtendScript objects
-              // as parenthesized JavaScript object literals rather than strict JSON.
-              try {page = Function('return ' + rawText)();} catch(_ePfObjectLiteral) {
-                failGeometry('Could not read cut path geometry. Illustrator returned: ' + String(raw || '(empty response)').slice(0, 240));
-                return;
-              }
-            }
-            if(page.error) {failGeometry('Could not read cut path geometry: ' + page.error); return;}
-            geometry.paths = geometry.paths.concat(page.paths || []);
-            geometry.pathCount = geometry.paths.length;
-            if(!page.done && Number(page.nextIndex) > startIndex) {
-              setTimeout(function() {collectGeometryPage(Number(page.nextIndex));}, 0);
+        function scan(start) {
+          call('signarama_helper_preflight_scan', {start: start}, function(raw) {
+            const page = readReply(raw);
+            if(!page) {fail('Illustrator returned ' + String(raw || 'nothing').slice(0, 160)); return;}
+            if(page.error) {fail(page.error); return;}
+            if(fingerprint && page.fingerprint !== fingerprint) {fail('the artwork changed during the check. Click to run it again.'); return;}
+            fingerprint = page.fingerprint;
+            hits = hits.concat(page.hits); unread += page.unread;
+            if(!page.done) {
+              if(note) note.textContent = 'Checked ' + page.position + ' of ' + page.total;
+              setTimeout(() => scan(page.position), 0);
               return;
             }
-            compareCollectedGeometry();
+            const missed = (page.notChecked || []).concat(unread ? [unread + ' unreadable item' + (unread === 1 ? '' : 's')] : []);
+            if(note) note.textContent = [hits.length ? describe(hits, options) : '', missed.length ? 'Can\'t see inside: ' + missed.join(', ') + '.' : ''].filter(Boolean).join(' ');
+            if(actions) actions.classList.toggle('hidden', !hits.length);
+            showStep(step, hits.length ? 'failed' : 'complete');
+            done();
           });
         }
-        function compareCollectedGeometry() {
-          const ptPerMm = 72 / 25.4;
-          PreflightLogic.findOverlapsAsync(geometry.paths, {
-            tolerancePt: toleranceMm * ptPerMm,
-            minimumPt: minimumMm * ptPerMm,
-            gridCellPt: gridMm * ptPerMm
-          }).then(result => {
-            lastIssues = result.issues || [];
-            if(selectBtn) selectBtn.disabled = !lastIssues.length;
-            if(highlightBtn) highlightBtn.disabled = !lastIssues.length;
-            if(issueActions) issueActions.classList.toggle('hidden', !lastIssues.length);
-            setStep(lastIssues.length ? 'failed' : 'complete'); runBtn.disabled = false;
-          }).catch(err => {
-            setStep('idle'); runBtn.disabled = false;
-            showToast('Double-cut comparison failed: ' + (err && err.message ? err.message : err), {type: 'error', title: 'Preflight'});
-          });
-        }
-        collectGeometryPage(0);
-      });
+        scan(0);
+      }
+      if(select) select.onclick = (event) => {
+        event.stopPropagation();
+        call('signarama_helper_preflight_selectFound', {indices: hits.map(hit => hit.index), fingerprint: fingerprint});
+      };
+      wireStep(step, $('btnPreflightRetry' + key), check);
+      return check;
     }
-    if(runBtn) runBtn.onclick = runDoubleCutCheck;
-    if(firstStep) firstStep.onclick = runDoubleCutCheck;
-    if(firstStep) firstStep.onkeydown = (event) => {
-      if(event.key === 'Enter' || event.key === ' ') {event.preventDefault(); runDoubleCutCheck();}
-    };
-    if(retryBtn) retryBtn.onclick = (event) => {event.stopPropagation(); runDoubleCutCheck();};
+    function firstFew(names) {
+      const different = names.filter((name, index) => names.indexOf(name) === index);
+      return different.slice(0, 3).join(', ') + (different.length > 3 ? ' and ' + (different.length - 3) + ' more' : '');
+    }
+    const textCheck = artworkCheck(2, 'Text', 'text', found =>
+      found.length + ' still live: ' + firstFew(found.map(hit => '"' + hit.label + '"')) + '.');
+    const blackCheck = artworkCheck(3, 'Black', 'black', (found, used) =>
+      found.length + ' item' + (found.length === 1 ? '' : 's') + ' not rich black: ' + firstFew(found.map(hit => hit.label)) +
+      '. Target C' + used.target.c + ' M' + used.target.m + ' Y' + used.target.y + ' K' + used.target.k + '.' +
+      (found.some(hit => hit.label.indexOf('RGB') === 0) ? ' This is an RGB document, which can\'t hold a rich black: change it to CMYK.' : ''));
+    if(runBtn) runBtn.onclick = () => runChecks([runDoubleCutCheck, textCheck, blackCheck]);
+    wireStep(firstStep, retryBtn, runDoubleCutCheck);
     if(selectBtn) selectBtn.onclick = (event) => {
       event.stopPropagation();
       const json = jsxEscapeDoubleQuoted(JSON.stringify(issuePathIndices()));

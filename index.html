@@ -726,8 +726,22 @@
               <button id="btnPreflightRetryDoubleCuts" class="btn2 preflight-step-action preflight-step-retry" type="button" title="Retry Double Cutlines" aria-label="Retry Double Cutlines">↻</button>
             </span>
           </div>
-          <button class="preflight-step" data-preflight-step="2" type="button" disabled><span class="preflight-step-icon">2</span><span>Check 2 — Coming later</span></button>
-          <button class="preflight-step" data-preflight-step="3" type="button" disabled><span class="preflight-step-icon">3</span><span>Check 3 — Coming later</span></button>
+          <div class="preflight-step" data-preflight-step="2" role="button" tabindex="0" title="Finds text that is still live">
+            <span class="preflight-step-icon">2</span>
+            <span class="preflight-step-text"><span>Text Outlined</span><span id="preflightTextNote" class="small" aria-live="polite"></span></span>
+            <span id="preflightTextActions" class="preflight-step-actions hidden">
+              <button id="btnPreflightSelectText" class="btn2 preflight-step-action" type="button">Select Issues</button>
+              <button id="btnPreflightRetryText" class="btn2 preflight-step-action preflight-step-retry" type="button" title="Retry Text Outlined" aria-label="Retry Text Outlined">↻</button>
+            </span>
+          </div>
+          <div class="preflight-step" data-preflight-step="3" role="button" tabindex="0" title="Finds blacks that are not close to the rich black in Colours, Colour Settings">
+            <span class="preflight-step-icon">3</span>
+            <span class="preflight-step-text"><span>Rich Black</span><span id="preflightBlackNote" class="small" aria-live="polite"></span></span>
+            <span id="preflightBlackActions" class="preflight-step-actions hidden">
+              <button id="btnPreflightSelectBlack" class="btn2 preflight-step-action" type="button">Select Issues</button>
+              <button id="btnPreflightRetryBlack" class="btn2 preflight-step-action preflight-step-retry" type="button" title="Retry Rich Black" aria-label="Retry Rich Black">↻</button>
+            </span>
+          </div>
           <button class="preflight-step" data-preflight-step="4" type="button" disabled><span class="preflight-step-icon">4</span><span>Check 4 — Coming later</span></button>
           <button class="preflight-step" data-preflight-step="5" type="button" disabled><span class="preflight-step-icon">5</span><span>Check 5 — Coming later</span></button>
           <button class="preflight-step" data-preflight-step="6" type="button" disabled><span class="preflight-step-icon">6</span><span>Check 6 — Coming later</span></button>

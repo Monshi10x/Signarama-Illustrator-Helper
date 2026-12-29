@@ -3107,6 +3107,160 @@ function _srh_preflight_highlightIssues_impl(json) {
   return 'Highlighted ' + regions.length + ' double-cut region' + (regions.length === 1 ? '' : 's') + '.';
 }
 
+// Preflight steps 2 (live text) and 3 (blacks that aren't rich black).
+// Each call looks for about 150 ms from options.start, then hands back what it found.
+
+// Same rule as the Colours tab's warning (isBlackLike / isNearRichBlack in main.js). Change both together.
+function _srh_preflight_isPlainBlack(cmyk, rgb, target) {
+  var isBlack = !!(cmyk && cmyk.k >= 90 && cmyk.c + cmyk.m + cmyk.y <= 210) || !!(rgb && rgb.r <= 28 && rgb.g <= 28 && rgb.b <= 28);
+  if(!isBlack) return false;
+  return !(cmyk && Math.abs(cmyk.c - target.c) <= 8 && Math.abs(cmyk.m - target.m) <= 8 && Math.abs(cmyk.y - target.y) <= 8 && Math.abs(cmyk.k - target.k) <= 3);
+}
+
+// The colour's label if it's a black that isn't rich, or ''.
+function _srh_preflight_plainBlackLabel(color, options, cache) {
+  if(!color) return '';
+  var type = color.typename;
+  if(type === 'GradientColor') {
+    var stops = color.gradient.gradientStops;
+    for(var i = 0; i < stops.length; i++) {
+      if(stops[i].opacity === 0) continue;
+      var found = _srh_preflight_plainBlackLabel(stops[i].color, options, cache);
+      if(found) return found.indexOf('gradient') < 0 ? found + ' in a gradient' : found;
+    }
+    return '';
+  }
+  var tint = 100;
+  if(type === 'SpotColor') {
+    if(String(color.spot.name).toLowerCase() === String(options.cutColourName || '').toLowerCase()) return '';
+    if(!isNaN(Number(color.tint))) tint = Number(color.tint);
+  }
+  var key = _srh_colourRawKey(color);
+  if(key === null) return '';
+  key += '|' + tint;
+  if(cache.hasOwnProperty(key)) return cache[key];
+  var label = '';
+  if(type === 'RGBColor') {
+    // An RGB black can't hold ink amounts, so it's never a rich black.
+    if(_srh_preflight_isPlainBlack(null, _srh_colorToRgb(color), options.target)) label = 'RGB ' + Math.round(color.red) + ' ' + Math.round(color.green) + ' ' + Math.round(color.blue);
+  } else {
+    var cmyk = _srh_colorToCmyk(color);
+    if(cmyk) {
+      cmyk = {c: cmyk.c * tint / 100, m: cmyk.m * tint / 100, y: cmyk.y * tint / 100, k: cmyk.k * tint / 100};
+      if(_srh_preflight_isPlainBlack(cmyk, tint === 100 ? _srh_colorToRgb(color) : null, options.target)) {
+        label = 'C' + Math.round(cmyk.c) + ' M' + Math.round(cmyk.m) + ' Y' + Math.round(cmyk.y) + ' K' + Math.round(cmyk.k);
+      }
+    }
+  }
+  cache[key] = label;
+  return label;
+}
+
+function _srh_preflight_attributesLabel(attributes, options, cache) {
+  var label = '';
+  try {label = _srh_preflight_plainBlackLabel(attributes.fillColor, options, cache);} catch(_eFill) { }
+  if(!label) try {label = _srh_preflight_plainBlackLabel(attributes.strokeColor, options, cache);} catch(_eStroke) { }
+  return label;
+}
+
+// Locked artwork still prints, so it counts. Hidden or non-printing artwork, guides and our own file path labels don't.
+function _srh_preflight_isPrinted(item) {
+  try {if(item.guides) return false;} catch(_eGuides) { }
+  try {if(item.opacity === 0) return false;} catch(_eOpacity) { }
+  var node = item;
+  while(node && node.typename !== 'Document') {
+    if(node.typename === 'Layer') {
+      if(!node.visible || node.printable === false || node.name === _SRH_CUTFILE_LABEL_LAYER_NAME) return false;
+    } else if(node.hidden) return false;
+    node = node.parent;
+  }
+  return true;
+}
+
+function _srh_preflight_isLocked(item) {
+  var node = item;
+  while(node && node.typename !== 'Document') {
+    if(node.locked) return true;
+    node = node.parent;
+  }
+  return false;
+}
+
+function _srh_preflight_item(doc, check, index) {
+  if(check === 'text') return doc.textFrames[index];
+  var pathCount = doc.pathItems.length;
+  return index < pathCount ? doc.pathItems[index] : doc.textFrames[index - pathCount];
+}
+
+// What's wrong with an item, or ''.
+function _srh_preflight_problem(item, check, options, cache) {
+  var label = '';
+  if(check === 'text') {
+    // An empty text frame draws nothing and has nothing to outline.
+    label = String(item.contents || '').replace(/\s+/g, ' ').replace(/^ | $/g, '');
+    if(label.length > 24) label = label.substring(0, 24) + '...';
+  } else if(item.typename === 'TextFrame') {
+    label = _srh_preflight_attributesLabel(item.textRange.characterAttributes, options, cache);
+    // Text can hold several colours. Long text is only sampled: outlining it (step 2) makes every letter a path.
+    var letters = label ? null : item.textRange.characters;
+    for(var i = 0; letters && i < letters.length && i < 200 && !label; i++) label = _srh_preflight_attributesLabel(letters[i].characterAttributes, options, cache);
+  } else {
+    try {if(item.filled) label = _srh_preflight_plainBlackLabel(item.fillColor, options, cache);} catch(_eFill) { }
+    if(!label) try {if(item.stroked) label = _srh_preflight_plainBlackLabel(item.strokeColor, options, cache);} catch(_eStroke) { }
+  }
+  return label && _srh_preflight_isPrinted(item) ? label : '';
+}
+
+function signarama_helper_preflight_scan(json) {
+  if(!app.documents.length) return JSON.stringify({error: 'No open document.'});
+  var doc = app.activeDocument, options = JSON.parse(json), check = options.check;
+  var total = doc.textFrames.length + (check === 'text' ? 0 : doc.pathItems.length);
+  var position = Math.max(0, Number(options.start) || 0), hits = [], cache = {}, unread = 0;
+  var started = new Date().getTime();
+  while(position < total && (position % 10 || new Date().getTime() - started < 150 || position === Number(options.start))) {
+    try {
+      var label = _srh_preflight_problem(_srh_preflight_item(doc, check, position), check, options, cache);
+      if(label) hits.push({index: position, label: label});
+    } catch(_eItem) {unread++;}
+    position++;
+  }
+  var result = {position: position, total: total, done: position >= total, hits: hits, unread: unread, fingerprint: _srh_documentColourFingerprint(doc)};
+  if(result.done) {
+    // Things a script can't see into, so a pass doesn't promise more than it checked.
+    var kinds = [['placedItems', 'linked file'], ['symbolItems', 'symbol'], ['pluginItems', 'blend or live paint object'], ['graphItems', 'graph'], ['legacyTextItems', 'old-format text']];
+    if(check !== 'text') kinds.push(['rasterItems', 'image'], ['meshItems', 'gradient mesh']);
+    result.notChecked = [];
+    for(var i = 0; i < kinds.length; i++) {
+      try {
+        var count = doc[kinds[i][0]].length;
+        if(count) result.notChecked.push(count + ' ' + kinds[i][1] + (count === 1 || /text$/.test(kinds[i][1]) ? '' : (/mesh$/.test(kinds[i][1]) ? 'es' : 's')));
+      } catch(_eKind) { }
+    }
+  }
+  return JSON.stringify(result);
+}
+
+function signarama_helper_preflight_selectFound(json) {
+  if(!app.documents.length) return 'Error: No open document.';
+  var doc = app.activeDocument, options = JSON.parse(json);
+  // Items are remembered by number, which only holds while the artwork is the same.
+  if(_srh_documentColourFingerprint(doc) !== options.fingerprint) return 'Error: The artwork has changed since this check. Retry it first.';
+  var cache = {}, selected = 0, locked = 0;
+  doc.selection = null;
+  for(var i = 0; i < options.indices.length; i++) {
+    try {
+      var item = _srh_preflight_item(doc, options.check, options.indices[i]);
+      if(!_srh_preflight_problem(item, options.check, options, cache)) continue;
+      if(_srh_preflight_isLocked(item)) {locked++; continue;}
+      item.selected = true;
+      selected++;
+    } catch(_eSelect) { }
+  }
+  var lockedText = locked ? ' ' + locked + (locked === 1 ? ' is' : ' are') + ' locked: unlock to select.' : '';
+  if(!selected) return locked ? 'Nothing selected.' + lockedText : 'Nothing left to select. Retry the check.';
+  return 'Selected ' + selected + ' item' + (selected === 1 ? '' : 's') + '.' + lockedText;
+}
+
 function signarama_helper_transform_listArtboards() {
   if(!app.documents.length) return '[]';
   var doc = app.activeDocument;
