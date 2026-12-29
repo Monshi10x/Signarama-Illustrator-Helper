@@ -1,6 +1,6 @@
 # Working on the panel
 
-Run `npm run dev` in this folder and leave it running. Each file you save is copied into the installed panel, which then reloads itself. Illustrator stays open. Ctrl+C stops it.
+Double-click `Start Dev.cmd` in this folder (or run `npm run dev`) and leave it running. Each file you save is copied into the installed panel, which then reloads itself. Illustrator stays open. Close the window to stop it.
 
 - The first time on a PC, close the panel and open it again (Window > Extensions). After that it reloads by itself.
 - The reload waits while the panel is working, a live measure is on, colour changes haven't been applied, or a password is typed in.
