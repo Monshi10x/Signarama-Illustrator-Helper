@@ -5492,10 +5492,12 @@
       const ink = (id, usual) => {const value = parseFloat($(id) && $(id).value); return isFinite(value) ? Math.max(0, Math.min(100, value)) : usual;};
       return {c: ink('richBlackC', 60), m: ink('richBlackM', 60), y: ink('richBlackY', 60), k: ink('richBlackK', 100)};
     }
-    // Steps 2 and 3 look through the artwork a slice at a time (signarama_helper_preflight_scan).
-    function artworkCheck(number, key, checkName, describe) {
+    // Steps 2 to 5 look through the artwork a slice at a time (signarama_helper_preflight_scan).
+    // compare, if given, turns what was read into a promise of the items that are wrong.
+    function artworkCheck(number, key, checkName, describe, compare) {
       const step = document.querySelector('[data-preflight-step="' + number + '"]');
       const note = $('preflight' + key + 'Note'), actions = $('preflight' + key + 'Actions'), select = $('btnPreflightSelect' + key);
+      const isCutCheck = checkName === 'open' || checkName === 'contour';
       let options = null, hits = [], fingerprint = '';
       function call(name, extra, reply) {
         const json = jsxEscapeDoubleQuoted(JSON.stringify(Object.assign({}, options, extra)));
@@ -5506,7 +5508,7 @@
         const colourName = String(($('preflightCutColourName') && $('preflightCutColourName').value) || 'CutContour').trim();
         options = {check: checkName, cutColourName: colourName, target: richBlackTarget()};
         hits = []; fingerprint = '';
-        let unread = 0;
+        let unread = 0, cutContours = 0;
         if(actions) actions.classList.add('hidden');
         if(note) note.textContent = '';
         showStep(step, 'running');
@@ -5522,18 +5524,21 @@
             if(page.error) {fail(page.error); return;}
             if(fingerprint && page.fingerprint !== fingerprint) {fail('the artwork changed during the check. Click to run it again.'); return;}
             fingerprint = page.fingerprint;
-            hits = hits.concat(page.hits); unread += page.unread;
+            hits = hits.concat(page.hits); unread += page.unread; cutContours += page.cutContours || 0;
             if(!page.done) {
               if(note) note.textContent = 'Checked ' + page.position + ' of ' + page.total;
               setTimeout(() => scan(page.position), 0);
               return;
             }
-            const missed = (page.notChecked || []).concat(unread ? [unread + ' unreadable item' + (unread === 1 ? '' : 's')] : []);
-            if(note) note.textContent = [hits.length ? describe(hits, options) : '', missed.length ? 'Can\'t see inside: ' + missed.join(', ') + '.' : ''].filter(Boolean).join(' ');
-            if(actions) actions.classList.toggle('hidden', !hits.length);
-            showStep(step, hits.length ? 'failed' : 'complete');
-            done();
+            Promise.resolve(compare ? compare(hits) : hits).then(wrong => {hits = wrong; finish(page);}, err => fail(err && err.message ? err.message : String(err)));
           });
+        }
+        function finish(page) {
+          const missed = (page.notChecked || []).concat(unread ? [unread + ' unreadable item' + (unread === 1 ? '' : 's')] : []);
+          if(note) note.textContent = [hits.length ? describe(hits, options) : '', isCutCheck && !cutContours ? 'No ' + colourName + ' lines in this artwork.' : '', missed.length ? 'Can\'t see inside: ' + missed.join(', ') + '.' : ''].filter(Boolean).join(' ');
+          if(actions) actions.classList.toggle('hidden', !hits.length);
+          showStep(step, hits.length ? 'failed' : 'complete');
+          done();
         }
         scan(0);
       }
@@ -5554,7 +5559,14 @@
       found.length + ' item' + (found.length === 1 ? '' : 's') + ' not rich black: ' + firstFew(found.map(hit => hit.label)) +
       '. Target C' + used.target.c + ' M' + used.target.m + ' Y' + used.target.y + ' K' + used.target.k + '.' +
       (found.some(hit => hit.label.indexOf('RGB') === 0) ? ' This is an RGB document, which can\'t hold a rich black: change it to CMYK.' : ''));
-    if(runBtn) runBtn.onclick = () => runChecks([runDoubleCutCheck, textCheck, blackCheck]);
+    const openCheck = artworkCheck(4, 'Open', 'open', found =>
+      found.length + ' cut contour' + (found.length === 1 ? '' : 's') + ' not closed: ' + firstFew(found.map(hit => hit.label)) + '.');
+    const crossingCheck = artworkCheck(5, 'Crossing', 'contour', found => found.length + ' cut contours overlap each other.', (contours) => {
+      const toleranceMm = parseFloat($('preflightToleranceMm') && $('preflightToleranceMm').value);
+      return PreflightLogic.findCrossingsAsync(contours.map(hit => ({pathIndex: hit.index, closed: hit.closed, segments: hit.segments})), {tolerancePt: (toleranceMm > 0 ? toleranceMm : 0.02) * 72 / 25.4})
+        .then(crossing => {const wrong = new Set(crossing); return contours.filter(hit => wrong.has(hit.index));});
+    });
+    if(runBtn) runBtn.onclick = () => runChecks([runDoubleCutCheck, textCheck, blackCheck, openCheck, crossingCheck]);
     wireStep(firstStep, retryBtn, runDoubleCutCheck);
     if(selectBtn) selectBtn.onclick = (event) => {
       event.stopPropagation();

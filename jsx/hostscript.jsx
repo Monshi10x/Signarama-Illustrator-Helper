@@ -3107,7 +3107,8 @@ function _srh_preflight_highlightIssues_impl(json) {
   return 'Highlighted ' + regions.length + ' double-cut region' + (regions.length === 1 ? '' : 's') + '.';
 }
 
-// Preflight steps 2 (live text) and 3 (blacks that aren't rich black).
+// Preflight steps 2 (live text), 3 (blacks that aren't rich black), 4 (open cut contours) and 5 (reads every cut
+// contour, for PreflightLogic.findCrossingsAsync). options.check is text, black, open or contour.
 // Each call looks for about 150 ms from options.start, then hands back what it found.
 
 // Same rule as the Colours tab's warning (isBlackLike / isNearRichBlack in main.js). Change both together.
@@ -3186,7 +3187,43 @@ function _srh_preflight_isLocked(item) {
   return false;
 }
 
+// A cut contour is a line in the cut spot colour that isn't hidden. Cut layers are often locked or non-printing.
+function _srh_preflight_isCutContour(path, options) {
+  if(!path.stroked || path.guides || path.strokeColor.typename !== 'SpotColor' || path.pathPoints.length < 2) return false;
+  if(String(path.strokeColor.spot.name).toLowerCase() !== String(options.cutColourName).toLowerCase()) return false;
+  var node = path;
+  while(node && node.typename !== 'Document') {
+    if(node.typename === 'Layer' ? !node.visible : node.hidden) return false;
+    node = node.parent;
+  }
+  return true;
+}
+
+// How far apart an open contour's ends are, or '' if it's closed.
+function _srh_preflight_gapLabel(path) {
+  if(path.closed) return '';
+  var a = path.pathPoints[0].anchor, b = path.pathPoints[path.pathPoints.length - 1].anchor;
+  var gap = Math.sqrt(Math.pow(b[0] - a[0], 2) + Math.pow(b[1] - a[1], 2)) / _srh_mm2ptDoc(1);
+  return gap < 0.01 ? 'ends touch but not joined' : 'gap of ' + _srh_round(gap, gap < 1 ? 2 : 1) + ' mm';
+}
+
+function _srh_preflight_segments(path) {
+  var points = [], segments = [], count = path.pathPoints.length;
+  for(var i = 0; i < count; i++) {
+    var point = path.pathPoints[i];
+    points.push({anchor: point.anchor, left: point.leftDirection, right: point.rightDirection});
+  }
+  for(var p = 0; p < (path.closed ? count : count - 1); p++) {
+    var from = points[p], to = points[(p + 1) % count];
+    segments.push({a: [from.anchor[0], from.anchor[1]], c1: [from.right[0], from.right[1]], c2: [to.left[0], to.left[1]], b: [to.anchor[0], to.anchor[1]]});
+  }
+  return segments;
+}
+
+function _srh_preflight_isCutCheck(check) {return check === 'open' || check === 'contour';}
+
 function _srh_preflight_item(doc, check, index) {
+  if(_srh_preflight_isCutCheck(check)) return doc.pathItems[index];
   if(check === 'text') return doc.textFrames[index];
   var pathCount = doc.pathItems.length;
   return index < pathCount ? doc.pathItems[index] : doc.textFrames[index - pathCount];
@@ -3195,6 +3232,11 @@ function _srh_preflight_item(doc, check, index) {
 // What's wrong with an item, or ''.
 function _srh_preflight_problem(item, check, options, cache) {
   var label = '';
+  if(_srh_preflight_isCutCheck(check)) {
+    if(!_srh_preflight_isCutContour(item, options)) return '';
+    options.cutContours = (options.cutContours || 0) + 1;
+    return check === 'open' ? _srh_preflight_gapLabel(item) : 'cut contour';
+  }
   if(check === 'text') {
     // An empty text frame draws nothing and has nothing to outline.
     label = String(item.contents || '').replace(/\s+/g, ' ').replace(/^ | $/g, '');
@@ -3214,21 +3256,25 @@ function _srh_preflight_problem(item, check, options, cache) {
 function signarama_helper_preflight_scan(json) {
   if(!app.documents.length) return JSON.stringify({error: 'No open document.'});
   var doc = app.activeDocument, options = JSON.parse(json), check = options.check;
-  var total = doc.textFrames.length + (check === 'text' ? 0 : doc.pathItems.length);
+  var total = (_srh_preflight_isCutCheck(check) ? 0 : doc.textFrames.length) + (check === 'text' ? 0 : doc.pathItems.length);
   var position = Math.max(0, Number(options.start) || 0), hits = [], cache = {}, unread = 0;
   var started = new Date().getTime();
   while(position < total && (position % 10 || new Date().getTime() - started < 150 || position === Number(options.start))) {
     try {
-      var label = _srh_preflight_problem(_srh_preflight_item(doc, check, position), check, options, cache);
-      if(label) hits.push({index: position, label: label});
+      var item = _srh_preflight_item(doc, check, position), label = _srh_preflight_problem(item, check, options, cache);
+      if(label) {
+        var hit = {index: position, label: label};
+        if(check === 'contour') {hit.closed = !!item.closed; hit.segments = _srh_preflight_segments(item);}
+        hits.push(hit);
+      }
     } catch(_eItem) {unread++;}
     position++;
   }
-  var result = {position: position, total: total, done: position >= total, hits: hits, unread: unread, fingerprint: _srh_documentColourFingerprint(doc)};
+  var result = {position: position, total: total, done: position >= total, hits: hits, unread: unread, cutContours: options.cutContours || 0, fingerprint: _srh_documentColourFingerprint(doc)};
   if(result.done) {
     // Things a script can't see into, so a pass doesn't promise more than it checked.
     var kinds = [['placedItems', 'linked file'], ['symbolItems', 'symbol'], ['pluginItems', 'blend or live paint object'], ['graphItems', 'graph'], ['legacyTextItems', 'old-format text']];
-    if(check !== 'text') kinds.push(['rasterItems', 'image'], ['meshItems', 'gradient mesh']);
+    if(check === 'black') kinds.push(['rasterItems', 'image'], ['meshItems', 'gradient mesh']);
     result.notChecked = [];
     for(var i = 0; i < kinds.length; i++) {
       try {

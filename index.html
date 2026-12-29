@@ -742,8 +742,22 @@
               <button id="btnPreflightRetryBlack" class="btn2 preflight-step-action preflight-step-retry" type="button" title="Retry Rich Black" aria-label="Retry Rich Black">↻</button>
             </span>
           </div>
-          <button class="preflight-step" data-preflight-step="4" type="button" disabled><span class="preflight-step-icon">4</span><span>Check 4 — Coming later</span></button>
-          <button class="preflight-step" data-preflight-step="5" type="button" disabled><span class="preflight-step-icon">5</span><span>Check 5 — Coming later</span></button>
+          <div class="preflight-step" data-preflight-step="4" role="button" tabindex="0" title="Finds cut lines whose ends are not joined">
+            <span class="preflight-step-icon">4</span>
+            <span class="preflight-step-text"><span>Cut Contours Closed</span><span id="preflightOpenNote" class="small" aria-live="polite"></span></span>
+            <span id="preflightOpenActions" class="preflight-step-actions hidden">
+              <button id="btnPreflightSelectOpen" class="btn2 preflight-step-action" type="button">Select Issues</button>
+              <button id="btnPreflightRetryOpen" class="btn2 preflight-step-action preflight-step-retry" type="button" title="Retry Cut Contours Closed" aria-label="Retry Cut Contours Closed">↻</button>
+            </span>
+          </div>
+          <div class="preflight-step" data-preflight-step="5" role="button" tabindex="0" title="Finds cut contours that cross each other. One fully inside another is fine">
+            <span class="preflight-step-icon">5</span>
+            <span class="preflight-step-text"><span>Overlapping Cut Contours</span><span id="preflightCrossingNote" class="small" aria-live="polite"></span></span>
+            <span id="preflightCrossingActions" class="preflight-step-actions hidden">
+              <button id="btnPreflightSelectCrossing" class="btn2 preflight-step-action" type="button">Select Issues</button>
+              <button id="btnPreflightRetryCrossing" class="btn2 preflight-step-action preflight-step-retry" type="button" title="Retry Overlapping Cut Contours" aria-label="Retry Overlapping Cut Contours">↻</button>
+            </span>
+          </div>
           <button class="preflight-step" data-preflight-step="6" type="button" disabled><span class="preflight-step-icon">6</span><span>Check 6 — Coming later</span></button>
           <button class="preflight-step" data-preflight-step="7" type="button" disabled><span class="preflight-step-icon">7</span><span>Check 7 — Coming later</span></button>
           <button class="preflight-step" data-preflight-step="8" type="button" disabled><span class="preflight-step-icon">8</span><span>Check 8 — Coming later</span></button>

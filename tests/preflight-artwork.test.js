@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-// Preflight steps 2 and 3, run against a small stand-in for Illustrator.
+// Preflight steps 2 to 5, run against a small stand-in for Illustrator.
 const host = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'hostscript.jsx'), 'utf8');
 const cmyk = (cyan, magenta, yellow, black) => ({typename: 'CMYKColor', cyan, magenta, yellow, black});
 const rgb = (red, green, blue) => ({typename: 'RGBColor', red, green, blue});
@@ -29,13 +29,13 @@ function open({paths = [], texts = [], mode = 'CMYK', extra = {}}) {
   vm.runInContext(host, context);
   const options = {cutColourName: 'CutContour', target: {c: 60, m: 60, y: 60, k: 100}};
   const scan = (check) => {
-    let start = 0, hits = [], page;
+    let start = 0, hits = [], cutContours = 0, page;
     do {
       page = JSON.parse(context.signarama_helper_preflight_scan(JSON.stringify(Object.assign({check, start}, options))));
       assert.ok(page.done || page.position > start, 'moves on');
-      hits = hits.concat(page.hits); start = page.position;
+      hits = hits.concat(page.hits); cutContours += page.cutContours; start = page.position;
     } while(!page.done);
-    return Object.assign(page, {hits});
+    return Object.assign(page, {hits, cutContours});
   };
   const select = (check, page) => context.signarama_helper_preflight_selectFound(JSON.stringify(Object.assign({check, indices: page.hits.map(h => h.index), fingerprint: page.fingerprint}, options)));
   return {doc, layer, scan, select};
@@ -98,4 +98,31 @@ test('large artwork is scanned once each, over several calls', () => {
   const hits = scan('black').hits;
   assert.equal(hits.length, 5000);
   assert.equal(new Set(hits.map(h => h.index)).size, 5000);
+});
+
+const cut = (points, props) => Object.assign({
+  strokeColor: spot('CutContour', cmyk(0, 100, 0, 0), 100), closed: true,
+  pathPoints: points.map(anchor => ({anchor, leftDirection: anchor, rightDirection: anchor}))
+}, props);
+const MM = 72 / 25.4;
+
+test('cut contours that are not closed are found, with the size of the gap', () => {
+  const box = [[0, 0], [100, 0], [100, 100], [0, 100]];
+  const page = open({paths: [
+    cut(box), cut(box, {closed: false}), cut(box.concat([[0, 0]]), {closed: false}), cut([[0, 0], [2.34 * MM, 0]], {closed: false, locked: true}),
+    cut(box, {closed: false, hidden: true}), cut(box, {closed: false, strokeColor: PLAIN}), cut([[0, 0]], {closed: false}),
+    cut(box, {closed: false, parent: layerOf({printable: false})}), cut(box, {closed: false, parent: layerOf({visible: false})})
+  ]}).scan('open');
+  assert.deepEqual(page.hits, [
+    {index: 1, label: 'gap of 35.3 mm'}, {index: 2, label: 'ends touch but not joined'}, {index: 3, label: 'gap of 2.3 mm'}, {index: 7, label: 'gap of 35.3 mm'}
+  ]);
+  assert.equal(page.cutContours, 5);
+});
+
+test('every cut contour is read with its curves, and can be selected', () => {
+  const {scan, select} = open({paths: [{fillColor: RICH}, cut([[0, 0], [10, 0], [10, 10]]), cut([[0, 0], [10, 0], [10, 10]], {closed: false})]});
+  const page = scan('contour');
+  assert.deepEqual(page.hits.map(h => [h.index, h.closed, h.segments.length]), [[1, true, 3], [2, false, 2]]);
+  assert.deepEqual(page.hits[0].segments[2], {a: [10, 10], c1: [10, 10], c2: [0, 0], b: [0, 0]});
+  assert.equal(select('contour', page), 'Selected 2 items.');
 });

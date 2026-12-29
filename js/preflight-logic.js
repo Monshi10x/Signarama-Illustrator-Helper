@@ -79,5 +79,117 @@
       batch();
     });
   }
-  return {flattenCurve, lineOverlap, findOverlapsAsync};
+
+  // Cut contours that cross each other. One fully inside another, sharing an edge
+  // or just touching is fine, and lines on top of each other are findOverlapsAsync's.
+  function pointDistance(p, a, b) {
+    const x = b[0] - a[0], y = b[1] - a[1], square = x * x + y * y;
+    const t = square ? Math.max(0, Math.min(1, ((p[0] - a[0]) * x + (p[1] - a[1]) * y) / square)) : 0;
+    return distance(p, [a[0] + x * t, a[1] + y * t]);
+  }
+  // How far along a-b (0 to 1) it crosses c-d, or -1.
+  function crossingAt(a, b, c, d) {
+    const x1 = b[0] - a[0], y1 = b[1] - a[1], x2 = d[0] - c[0], y2 = d[1] - c[1], cross = x1 * y2 - y1 * x2;
+    if(!cross) return -1;
+    const t = ((c[0] - a[0]) * y2 - (c[1] - a[1]) * x2) / cross, u = ((c[0] - a[0]) * y1 - (c[1] - a[1]) * x1) / cross;
+    return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? t : -1;
+  }
+  function isInside(p, lines) {
+    let inside = false;
+    lines.forEach(line => {
+      const a = line.a, b = line.b;
+      if((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+    });
+    return inside;
+  }
+  // Whether part of one contour is clearly inside a closed one and part is clearly outside.
+  // It's cut where they meet and each piece is looked at, so shapes that line up exactly work too.
+  function goesInAndOut(contour, closed, tolerance) {
+    let isIn = false, isOut = false;
+    for(const line of contour.lines) {
+      const length = distance(line.a, line.b), cuts = [0, 1];
+      if(!length) continue;
+      closed.lines.forEach(other => {
+        if(other.minX > line.maxX + tolerance || other.maxX < line.minX - tolerance || other.minY > line.maxY + tolerance || other.maxY < line.minY - tolerance) return;
+        const t = crossingAt(line.a, line.b, other.a, other.b);
+        if(t >= 0) cuts.push(t);
+        if(pointDistance(other.a, line.a, line.b) <= tolerance) cuts.push(((other.a[0] - line.a[0]) * (line.b[0] - line.a[0]) + (other.a[1] - line.a[1]) * (line.b[1] - line.a[1])) / (length * length));
+      });
+      cuts.sort((a, b) => a - b);
+      for(let i = 1; i < cuts.length; i++) {
+        const t = (cuts[i - 1] + cuts[i]) / 2, p = [line.a[0] + (line.b[0] - line.a[0]) * t, line.a[1] + (line.b[1] - line.a[1]) * t];
+        const inside = isInside(p, closed.lines);
+        if(inside ? isIn : isOut) continue;
+        if(closed.lines.some(other => pointDistance(p, other.a, other.b) <= tolerance)) continue;
+        if(inside) isIn = true; else isOut = true;
+        if(isIn && isOut) return true;
+      }
+    }
+    return false;
+  }
+  // Two open lines have no inside: they overlap if they cross away from their ends.
+  function linesCross(one, two, tolerance) {
+    const ends = [one, two].reduce((all, path) => all.concat([path.lines[0].a, path.lines[path.lines.length - 1].b]), []);
+    return one.lines.some(a => two.lines.some(b => {
+      const t = crossingAt(a.a, a.b, b.a, b.b);
+      if(t < 0) return false;
+      const p = [a.a[0] + (a.b[0] - a.a[0]) * t, a.a[1] + (a.b[1] - a.a[1]) * t];
+      return ends.every(end => distance(p, end) > tolerance);
+    }));
+  }
+  function isTouching(a, b, tolerance) {
+    return crossingAt(a.a, a.b, b.a, b.b) >= 0 || pointDistance(a.a, b.a, b.b) <= tolerance || pointDistance(a.b, b.a, b.b) <= tolerance ||
+      pointDistance(b.a, a.a, a.b) <= tolerance || pointDistance(b.b, a.a, a.b) <= tolerance;
+  }
+  // Gives the pathIndex of each contour that crosses another.
+  function findCrossingsAsync(paths, options) {
+    const tolerance = options.tolerancePt, all = [];
+    const contours = (paths || []).map((path, contour) => {
+      const lines = prepareSegments([path], tolerance / 4).map(line => ({
+        a: line.a, b: line.b, contour, minX: Math.min(line.a[0], line.b[0]), maxX: Math.max(line.a[0], line.b[0]),
+        minY: Math.min(line.a[1], line.b[1]), maxY: Math.max(line.a[1], line.b[1])
+      }));
+      lines.forEach(line => all.push(line));
+      return {pathIndex: path.pathIndex, closed: path.closed, lines};
+    });
+    all.sort((a, b) => a.minX - b.minX);
+    const touching = new Map(), found = new Set();
+    let active = [], cursor = 0;
+    // Left to right, each line only meets the ones that reach it.
+    function sweep() {
+      const line = all[cursor++], stillActive = [];
+      active.forEach(other => {
+        if(other.maxX < line.minX - tolerance) return;
+        stillActive.push(other);
+        if(other.contour === line.contour || other.minY > line.maxY + tolerance || other.maxY < line.minY - tolerance) return;
+        const key = Math.min(line.contour, other.contour) + ':' + Math.max(line.contour, other.contour);
+        if(!touching.has(key) && isTouching(line, other, tolerance)) touching.set(key, [line.contour, other.contour]);
+      });
+      stillActive.push(line);
+      active = stillActive;
+    }
+    let pairs = null;
+    function compare() {
+      const pair = pairs.pop(), one = contours[pair[0]], two = contours[pair[1]];
+      if(found.has(one.pathIndex) && found.has(two.pathIndex)) return;
+      const crosses = two.closed ? goesInAndOut(one, two, tolerance) : (one.closed ? goesInAndOut(two, one, tolerance) : linesCross(one, two, tolerance));
+      if(crosses) {found.add(one.pathIndex); found.add(two.pathIndex);}
+    }
+    return new Promise((resolve, reject) => {
+      function batch() {
+        try {
+          const started = Date.now();
+          while(Date.now() - started < 25) {
+            if(cursor < all.length) {sweep(); continue;}
+            if(!pairs) pairs = Array.from(touching.values());
+            if(!pairs.length) {resolve(Array.from(found).sort((a, b) => a - b)); return;}
+            compare();
+          }
+          setTimeout(batch, 0);
+        } catch(error) {reject(error);}
+      }
+      batch();
+    });
+  }
+  return {flattenCurve, lineOverlap, findOverlapsAsync, findCrossingsAsync};
 });
